@@ -53,6 +53,7 @@ import essential.core.unitLimitMessageCooldown
 import essential.core.warpStartedAt
 import essential.core.worldEditSelection
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import mindustry.Vars
 import mindustry.Vars.*
@@ -578,6 +579,7 @@ class PluginTest {
 
             Events.fire(ServerLoadEvent())
             pluginLoaded = true
+            backgroundJobs.addAll(pluginJobs())
         }
 
         fun stopPlugin() {
@@ -989,26 +991,13 @@ class PluginTest {
          * collecting four `/ranking` pages and an `/unban` `player.not.found` that three earlier,
          * assertion-free command calls had left in flight, and never saw its own `/mute` reply.
          *
-         * The wait is for two consecutive idle polls rather than one, because a `scope.launch` that has
-         * been dispatched but has not yet acquired its connection reads as idle on the first.
+         * It counts the plugin's own coroutines first: a command that was launched but has not reached the
+         * database yet holds no connection and has posted nothing, so the pools and the queue alone read as
+         * idle (CI, 2026-12-22). A coroutine posts before it ends, so once none is left every reply is
+         * already in the queue. The second idle poll covers a posted reply that launches another one.
          *
-         * **What that second poll is worth, exactly, and what it is not.** [waitUntil] sleeps
-         * `intervalMs` (16 ms) between turns, so the rule tolerates a gap of about 16 ms between the
-         * coroutine releasing its connection and its `Core.app.post` landing. That is a grace window
-         * sized to dispatch latency and nothing more. Three shapes fall outside it, all of them real
-         * in this codebase, so do not read this as a quiescence barrier:
-         *
-         * - **Release, then work, then post.** `/ranking` closes its transaction at `Commands.kt:1450`
-         *   and posts at `:1471` and `:1521`, after a sort over the whole result set and a page build.
-         *   On the test map that is microseconds; nothing bounds it at 16 ms in general.
-         * - **Launch, then acquire.** Nothing orders `handleMessage` returning against the first poll,
-         *   so both idle polls can fall before the coroutine has been dispatched at all, and the drain
-         *   returns `true` having waited for nothing. `assertTrue(drainPostedWork())` cannot catch
-         *   that: it is indistinguishable from having waited successfully.
-         * - **Neither posts nor queries.** `/meme router` (`Commands.kt:1215`) loops on a 500 ms
-         *   `delay` renaming the player, touching no database and posting nothing.
-         *   `ClientCommandTest.client_meme` fires it and never clears its status key, so it outlives
-         *   the test and the drain reads idle throughout.
+         * [backgroundJobs] holds the coroutines that never end: the loops the plugin starts at boot, and
+         * whatever outlived one full timeout here, such as `/meme router`, so each costs that wait once.
          *
          * **It is a wait, not a barrier.** Work started after it returns is not covered. Returns false
          * when it gave up, which a caller may assert on and [ClientCommandTest]'s per-test teardown
@@ -1025,15 +1014,21 @@ class PluginTest {
          * is deliberately not done here - it changes teardown for all 90 classes and would need its own
          * full-suite measurement to ship honestly - and it is recorded in the run notes instead.
          */
-        fun drainPostedWork(timeoutMs: Long = 5000): Boolean {
+        fun drainPostedWork(timeoutMs: Long = 15000): Boolean {
             var wasIdle = false
-            return waitUntil(timeoutMs) {
-                val idle = postedWorkPending() == 0 && databaseWorkPending() == 0
+            val finished = waitUntil(timeoutMs) {
+                val idle = pluginJobs().none { it !in backgroundJobs } && postedWorkPending() == 0 && databaseWorkPending() == 0
                 val settled = idle && wasIdle
                 wasIdle = idle
                 settled
             }
+            if (!finished) backgroundJobs.addAll(pluginJobs())
+            return finished
         }
+
+        private val backgroundJobs: MutableSet<Job> = Collections.newSetFromMap(WeakHashMap())
+
+        private fun pluginJobs(): Sequence<Job> = Main.scope.coroutineContext.job.children
 
         /**
          * Every distinct value [data]'s message slot took while this waited, oldest first, stopping as
