@@ -102,7 +102,8 @@ class Commands {
                     return@post
                 }
 
-                // Confirming deletes this device's row, and naming a privileged row takes only its uuid.
+                // Confirming deletes this device's row, and claiming someone's row takes only their uuid, so a
+                // registered or privileged one is never deleted here.
                 if (existingDeviceAccount != null && existingDeviceAccount.id != target.id &&
                     Permission.privileged(currentUuid, existingDeviceAccount.permission)
                 ) {
@@ -112,6 +113,10 @@ class Commands {
 
                 val hasConflict = existingDeviceAccount != null && existingDeviceAccount.id != target.id
                 if (hasConflict) {
+                    if (existingDeviceAccount.accountPW != null) {
+                        playerData.err("command.login.device.registered")
+                        return@post
+                    }
                     if (playerData.status["pendingLogin"] != arg[0]) {
                         playerData.status["pendingLogin"] = arg[0]
                         player.sendMessage(bundle["command.login.warn.delete"])

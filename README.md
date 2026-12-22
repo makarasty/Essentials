@@ -122,8 +122,8 @@ and/or every N seconds.
 
 - **Modified clients are expected.** Menu answers, locales, effect colours and amounts are checked on the
   server: a forged `/info` button cannot ban an admin, and one crafted join packet cannot stop the server.
-- **Accounts.** An unrecognised device showing an admin's uuid cannot change that admin's password, `/reg`
-  cannot overwrite an existing or privileged account, and `/login` cannot replace a privileged one. `/login` allows five attempts a minute per IP.
+- **Accounts.** An unrecognised device showing an admin's uuid cannot change that admin's password, and `/reg`
+  or `/login` cannot overwrite a registered or privileged account. `/login` allows five attempts a minute per IP.
   Passwords typed in commands are masked in the server log.
 - **Web panel.** Request and map sizes are capped before anything is read or unpacked, failed logins are limited,
   a changed password ends open sessions, and a banned player can neither chat nor upload.

@@ -154,6 +154,23 @@ class ProtectBootTest {
     }
 
     @Test
+    fun login_never_deletes_a_registered_account() {
+        val (device, accountId, password) = deviceWithAnotherAccount(registered = true)
+        val own = runBlocking { getPlayerData(device.uuid()) }!!.accountID
+
+        // Twice: the second call is the one that confirms the delete.
+        repeat(2) {
+            clientCommand.handleMessage("/login $accountId $password", device)
+            assertFalse(PluginTest.waitUntil(4000) { accountMoved(device.uuid(), accountId) })
+        }
+        assertEquals(own, runBlocking { getPlayerData(device.uuid()) }?.accountID, "the registered account is gone")
+
+        // Logging in to the device's own account still works.
+        clientCommand.handleMessage("/login $own $password", device)
+        assertTrue(PluginTest.waitUntil(15000) { findPlayerData(device.uuid())?.accountID == own })
+    }
+
+    @Test
     fun login_attempts_from_one_address_are_limited() {
         val (_, accountId, password) = deviceWithAnotherAccount()
         val device = PluginTest.createPlayer()
@@ -213,9 +230,10 @@ class ProtectBootTest {
     /**
      * A player who is online with a row of their own but no loaded [essential.common.database.data.PlayerData],
      * which is what `feature.playerData.allowWithoutData = false` produces, plus a second account for
-     * them to log in to. Logging in across those two is the device-conflict path.
+     * them to log in to. Logging in across those two is the device-conflict path. The device's own row
+     * has a password only when [registered].
      */
-    private fun deviceWithAnotherAccount(): Triple<mindustry.gen.Player, String, String> {
+    private fun deviceWithAnotherAccount(registered: Boolean = false): Triple<mindustry.gen.Player, String, String> {
         // The accountID column holds 25 characters, so these stay short.
         val serial = counter++
         val device = PluginTest.createPlayer()
@@ -224,7 +242,8 @@ class ProtectBootTest {
         val password = "correct-horse-$serial"
 
         runBlocking {
-            createPlayerData(device.name(), device.uuid(), "own-$accountId", password)
+            if (registered) createPlayerData(device.name(), device.uuid(), "own-$accountId", password)
+            else createPlayerData(device)
             createPlayerData("holder-$serial-$stamp", "holder-$accountId", accountId, password)
         }
         assertNull(findPlayerData(device.uuid()), "the device player was published after all")
