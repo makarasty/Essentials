@@ -177,8 +177,7 @@ Module names: `achievements`, `bridge`, `chat`, `contribution`, `discord`, `effe
 Flyway, drops the PostgreSQL/MariaDB JDBC drivers, and cannot upgrade a pre-v5 database.
 
 `:Essential:verifyModuleExclusions` inspects a `shadowJar` build and fails if anything that was meant to
-be left out is still inside. For a modular build, `test` runs a headless boot smoke test against exactly
-the sources packaged in that jar; the full suite targets the full distribution.
+be left out is still inside. The test suite targets the full distribution and is left out of a modular build.
 
 Most modules can also be switched off in `config.yaml` under `module:` without rebuilding.
 

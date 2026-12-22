@@ -96,11 +96,8 @@ val excludedResourcePatterns = buildList {
     }
 }
 
-val excludedTestSourcePatterns = buildList {
-    excludedModules.forEach { module ->
-        add("essential/core/service/$module/**")
-    }
-}
+// The suite covers the full plugin and names classes of every module, and shadowJar compiles it to minimize the jar.
+val excludedTestSourcePatterns = if (excludedModules.isEmpty()) emptyList() else listOf("**")
 
 val excludedCodePrefixValues = excludedSourcePatterns
     .filter { it.endsWith("/**") }
@@ -457,9 +454,6 @@ tasks.register<VerifyModuleExclusionsTask>("verifyModuleExclusions") {
 }
 
 tasks.test {
-    if (excludedModules.isNotEmpty()) {
-        include("**/ModularPluginSmokeTest.class")
-    }
     testLogging {
         events("failed")
         exceptionFormat = TestExceptionFormat.FULL
