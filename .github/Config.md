@@ -1,4 +1,4 @@
-Wiki version: Essentials v22 (makarasty/Essentials fork)
+Wiki version: Essentials v23 (makarasty/Essentials fork)
 
 Reference for every configuration file the plugin writes. Search for a key with ``Ctrl+F``: headings use the full dotted path of the key. The YAML blocks show each file's defaults without the comments the plugin writes into it.
 
@@ -721,7 +721,7 @@ Kill every unit that leaves the map area. On PvP servers this stops units attack
 ### pvp.destroyCore
 
 Default: ``false``<br>
-On PvP maps with core capture on, a destroyed block sets off a blast of the drop zone radius that destroys everything around it, so captured cores are not taken back at once. The current code does this for every destroyed block, not only cores.
+On PvP maps with core capture on, a destroyed core sets off a blast of the drop zone radius that destroys everything around it, so captured cores are not taken back at once.
 
 ## account
 
@@ -905,7 +905,9 @@ Multiplier on a block's resource cost when it is subtracted from the builder's s
 
 # config_bridge.yaml
 
-Links several servers for ``/broadcast``. The first server that can open ``port`` becomes the host, and every other server connects to it at ``address:port``.
+Links several servers for ``/broadcast``. The first server that can open ``port`` becomes the host, and every other server connects to it at ``address:port``. A server that loses the host keeps trying to reconnect, at most a minute apart.
+
+The shared secret decides who may connect, but the traffic is not encrypted and the servers do not check who the host is. Keep the port on the local machine or a private network and close it in the firewall.
 
 ```yaml
 address: "127.0.0.1"
@@ -974,7 +976,8 @@ enableWebSocket: true
 ### port
 
 Default: ``32000``<br>
-Port of the web server. Put a reverse proxy such as nginx in front of it to serve it on a real domain.
+Port of the web server. Put a reverse proxy such as nginx in front of it to serve it on a real domain.<br>
+Ten failed logins in a minute for one account from one address block that pair until the minute is over, and changing the password signs every open session of the account out.
 
 ### uploadPath
 
@@ -999,7 +1002,7 @@ Seconds a login stays valid. Must be greater than 0, or the web server does not 
 ### maxFileSize
 
 Default: ``10485760`` (10 MB)<br>
-Largest map file, in bytes, that can be uploaded.
+Largest map file, in bytes, that can be uploaded. A map wider or taller than 800 tiles (the largest the game editor makes), or one that unpacks to more than 64 MB, is refused as well.
 
 ### maxImageWidth
 

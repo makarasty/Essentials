@@ -22,6 +22,16 @@ Remove stale worktrees with /makarasty-tools:prune; never `git worktree remove` 
 - Put the worktree at a short path (for example `%TEMP%\claude\essb`).
 - Jars contain duplicate `META-INF/LICENSE*` entries: use `unzip -o`.
 
+## Compiler strictness
+
+- Kotlin runs with `allWarningsAsErrors`, target 17 and `-Xjdk-release=17` (root `build.gradle.kts`), so an API newer than Java 17 does not compile either.
+- A deprecation that must stay gets `@Suppress` on the smallest scope and a comment with the reason.
+- After a KSP or Kotlin bump the generated code is held to the same rule: fix the template in `ksp-processor`.
+
+## CI
+
+`build` runs `./gradlew build shadowJar` on JDK 17 with a PostgreSQL 17 service on 5433 and a read-only token; `publish` (push to main or a `v*` tag) is a separate job, the only one that can write. Actions are pinned by commit hash.
+
 ## Test harness facts
 
 - Test byproducts `Essential/mods/` and `Essential/locales` are gitignored.

@@ -118,6 +118,17 @@ and/or every N seconds.
 `feature.log` has per-type switches (`player`, `chat`, `report`, `block`, `tap`, `item`,
 `other`), and log files are written on a background thread instead of the game thread.
 
+### Security
+
+- **Modified clients are expected.** Menu answers, locales, effect colours and amounts are checked on the
+  server: a forged `/info` button cannot ban an admin, and one crafted join packet cannot stop the server.
+- **Accounts.** An unrecognised device showing an admin's uuid cannot change that admin's password, `/reg`
+  cannot overwrite an existing or privileged account, and `/login` cannot replace a privileged one. `/login` allows five attempts a minute per IP.
+  Passwords typed in commands are masked in the server log.
+- **Web panel.** Request and map sizes are capped before anything is read or unpacked, failed logins are limited,
+  a changed password ends open sessions, and a banned player can neither chat nor upload.
+- **Bans go by uuid and IP**, never by name, so sharing a banned player's nickname does not ban you.
+
 ### Stability
 
 The fork carries a long list of fixes on top of upstream: race conditions between the game thread and the
@@ -127,7 +138,8 @@ commits explain what was broken and why.
 
 ## Building
 
-Gradle and a JDK 17+ are all that is needed; the wrapper downloads the rest.
+JDK 17 or 21 is all that is needed; the wrapper downloads Gradle and the rest. The jar is compiled for Java 17
+whichever of the two builds it. A compiler warning fails the build.
 
 ```shell
 # Fat jar with every module: Essential/build/libs/Essential-all.jar
@@ -173,12 +185,24 @@ Most modules can also be switched off in `config.yaml` under `module:` without r
 ### Releasing
 
 Push a tag that starts with `v`. CI writes the tag into `plugin.json` (the update check compares the two),
-runs the tests and publishes a release with `Essential-all.jar` and notes generated from the commits.
+runs the tests, including the ones against a live PostgreSQL, and publishes a release with `Essential-all.jar` and notes generated from the commits.
 Every push to `main` replaces the jar of the `dev` prerelease.
 
 ```shell
-git tag v22-fork.1 && git push origin v22-fork.1
+git tag v23-fork.1 && git push origin v23-fork.1
 ```
+
+### Updating dependencies
+
+Every version lives in `gradle/libs.versions.toml`. [Dependabot](.github/dependabot.yml) is set up to propose one
+grouped pull request a week, tested by CI; on a fork it has to be switched on once in the repository's settings.
+Three things are held back on purpose:
+
+| Held | Why |
+|:--|:--|
+| Mindustry and Arc | They follow the version the servers run, not the newest one. |
+| Exposed 1.3.1 | 1.4 and later break `ROLLBACK TO SAVEPOINT` on PostgreSQL, which the legacy database upgrade needs. |
+| mariadb-java-client 3.5.x | CI has no MariaDB. Run `LiveDatabaseBootTest` and the `SharedMariaDb*` tests against one first. |
 
 ### Deploying to a server folder
 

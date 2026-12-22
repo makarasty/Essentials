@@ -116,7 +116,7 @@ holds, vanilla ones included, so granting `a` or `sync` only makes those vanilla
 | `/ehelp`             | `help`                | Show the commands you can use.                                                               | visitor, user  |
 | `/hub`               | `hub`                 | Create hub server-to-server points.                                                          | admin          |
 | `/info`              | `info`                | Show your own player info.                                                                   | user           |
-| `/info`              | `info.other`          | `/info <player>` with the ban and kick menu, and UUIDs in `/players`. A target who holds it gets no menu. | admin |
+| `/info`              | `info.other`          | `/info <player>` with the ban and kick menu, and UUIDs in `/players`. A target who holds it, or whose group ranks as high as yours, gets no menu. | admin |
 | `/js`                | `js`                  | Run JavaScript. A player without the node who tries it is kicked.                            | *(none)*       |
 | `/kickall`           | `kickall`             | Kick every player without `kick.admin`.                                                      | *(none)*       |
 | `/kill`              | `kill`                | Kill your own unit.                                                                          | admin          |
