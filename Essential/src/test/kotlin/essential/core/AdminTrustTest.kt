@@ -1,5 +1,6 @@
 package essential.core
 
+import PluginTest.Companion.clientCommand
 import PluginTest.Companion.createPlayer
 import PluginTest.Companion.joinPlayer
 import PluginTest.Companion.leavePlayer
@@ -124,6 +125,29 @@ class AdminTrustTest {
             assertEquals("owner", data.permission, "the shared row is untouched")
         } finally {
             leavePlayer(impostor)
+        }
+    }
+
+    @Test
+    fun anImpostorCannotSetTheOwnersPassword() {
+        val (owner, _) = join(freshUuid(), "realDevice", "198.51.100.40")
+        val uuid = owner.uuid()
+        setPermission(owner, "owner", false)
+        leavePlayer(owner)
+
+        forgetThisServer(uuid)
+        val before = Permission.default
+        // With accounts on, the default group holds changepw.
+        Permission.setAuthDefault("user")
+        val (impostor, data) = join(uuid, "copiedUuid", "203.0.113.97")
+        try {
+            assertTrue(Permission.heldBack(uuid))
+            assertTrue(Permission.check(data, "changepw"), "otherwise the refusal proves nothing")
+            clientCommand.handleMessage("/changepw pass pass", impostor)
+            assertFalse(waitUntil(3000) { runBlocking { getPlayerData(uuid) }?.accountPW != null })
+        } finally {
+            leavePlayer(impostor)
+            Permission.setAuthDefault(before)
         }
     }
 

@@ -4,6 +4,7 @@ import PluginTest.Companion.clientCommand
 import arc.Events
 import arc.util.Log
 import essential.common.database.data.createPlayerData
+import essential.common.database.data.deletePlayerData
 import essential.common.database.data.getPlayerData
 import essential.common.util.findPlayerData
 import kotlinx.coroutines.runBlocking
@@ -134,6 +135,79 @@ class ProtectBootTest {
             PluginTest.waitUntil(4000) { accountMoved(device.uuid(), accountId) },
             "repeating a wrong password confirmed the delete and moved the account"
         )
+    }
+
+    @Test
+    fun login_never_deletes_a_privileged_row() {
+        val (device, accountId, password) = deviceWithAnotherAccount()
+        val row = runBlocking { getPlayerData(device.uuid())!!.also { it.permission = "admin"; it.update() } }
+        try {
+            // Twice: the second call is the one that confirms the delete.
+            repeat(2) {
+                clientCommand.handleMessage("/login $accountId $password", device)
+                assertFalse(PluginTest.waitUntil(4000) { accountMoved(device.uuid(), accountId) })
+            }
+            assertEquals(row.accountID, runBlocking { getPlayerData(device.uuid()) }?.accountID, "the admin row is gone")
+        } finally {
+            runBlocking { deletePlayerData(device.uuid()) }
+        }
+    }
+
+    @Test
+    fun login_attempts_from_one_address_are_limited() {
+        val (_, accountId, password) = deviceWithAnotherAccount()
+        val device = PluginTest.createPlayer()
+        Commands.loginAttempts.clear()
+        try {
+            repeat(5) { clientCommand.handleMessage("/login $accountId wrong-$it", device) }
+            clientCommand.handleMessage("/login $accountId $password", device)
+            assertFalse(
+                PluginTest.waitUntil(4000) { accountMoved(device.uuid(), accountId) },
+                "a sixth attempt within a minute was let through"
+            )
+
+            Commands.loginAttempts.clear()
+            clientCommand.handleMessage("/login $accountId $password", device)
+            assertTrue(PluginTest.waitUntil(15000) { accountMoved(device.uuid(), accountId) })
+        } finally {
+            Commands.loginAttempts.clear()
+        }
+    }
+
+    @Test
+    fun reg_registers_a_new_row_and_never_rewrites_an_account_or_a_privileged_row() {
+        ProtectService.conf = ProtectConfig(account = ProtectConfig.Account(authType = "Password"))
+        val stamp = System.currentTimeMillis() % 1000000
+        fun row(uuid: String) = runBlocking { getPlayerData(uuid) }!!
+        // Called directly: with the default config the module takes /reg off the handler at boot.
+        fun reg(player: mindustry.gen.Player, id: String) =
+            Commands().register(row(player.uuid()).also { it.player = player }, arrayOf(id, "pass", "pass"))
+
+        val newcomer = PluginTest.createPlayer()
+        runBlocking { createPlayerData(newcomer) }
+        reg(newcomer, "${"x".repeat(51)}")
+        reg(newcomer, "new-$stamp")
+        assertTrue(PluginTest.waitUntil(15000) { row(newcomer.uuid()).permission == "user" })
+        assertEquals("new-$stamp", row(newcomer.uuid()).accountID)
+
+        // A registered account an admin sent down to visitor. No loaded data, as before /login.
+        val punished = PluginTest.createPlayer()
+        runBlocking {
+            createPlayerData(punished.name(), punished.uuid(), "old-$stamp", "pass").also { it.permission = "visitor"; it.update() }
+        }
+        reg(punished, "again-$stamp")
+        assertFalse(PluginTest.waitUntil(4000) { row(punished.uuid()).accountID == "again-$stamp" })
+        assertEquals("visitor", row(punished.uuid()).permission, "/reg lifted the punishment")
+
+        val admin = PluginTest.createPlayer()
+        runBlocking { createPlayerData(admin).also { it.permission = "admin"; it.update() } }
+        try {
+            reg(admin, "adm-$stamp")
+            assertFalse(PluginTest.waitUntil(4000) { row(admin.uuid()).accountPW != null })
+            assertEquals("admin", row(admin.uuid()).permission, "/reg demoted the admin")
+        } finally {
+            runBlocking { deletePlayerData(admin.uuid()) }
+        }
     }
 
     /**

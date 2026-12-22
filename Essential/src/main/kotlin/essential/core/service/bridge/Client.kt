@@ -2,14 +2,13 @@ package essential.core.service.bridge
 
 import arc.Core
 import arc.util.Log
-import arc.util.Timer
 import essential.core.service.bridge.BridgeService.Companion.conf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import mindustry.gen.Call
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -22,7 +21,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class Client : Runnable {
+class Client(private val firstRetryDelayMs: Long = BridgeTuning.RECONNECT_DELAY_MS) : Runnable {
     private val messageQueue = ArrayBlockingQueue<String>(BridgeTuning.CLIENT_QUEUE_CAPACITY)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isConnected = AtomicBoolean(false)
@@ -32,9 +31,10 @@ class Client : Runnable {
     @Volatile private var writer: BufferedWriter? = null
     var lastReceivedMessage: String? = ""
 
-    private val maxReconnectAttempts = BridgeTuning.MAX_RECONNECT_ATTEMPTS
-    private var reconnectAttempts = 0
-    private val reconnectDelay = BridgeTuning.RECONNECT_DELAY_SECONDS
+    @Volatile private var stopped = false
+    @Volatile private var failures = 0
+    @Volatile private var retryDelayMs = firstRetryDelayMs
+    @Volatile private var connectedAt = 0L
 
     override fun run() {
         connect()
@@ -42,29 +42,31 @@ class Client : Runnable {
 
     private fun connect() {
         scope.launch {
+            val connectedSocket = Socket()
             try {
-                val connectedSocket = withContext(Dispatchers.IO) {
-                    Socket().apply {
-                        connect(InetSocketAddress(conf.address, conf.port), BridgeTuning.CONNECT_TIMEOUT_MS)
-                        soTimeout = BridgeTuning.AUTH_READ_TIMEOUT_MS
-                    }
-                }
+                connectedSocket.connect(InetSocketAddress(conf.address, conf.port), BridgeTuning.CONNECT_TIMEOUT_MS)
+                connectedSocket.soTimeout = BridgeTuning.AUTH_READ_TIMEOUT_MS
                 val connectedReader = BufferedReader(InputStreamReader(connectedSocket.getInputStream()))
                 val connectedWriter = BufferedWriter(OutputStreamWriter(connectedSocket.getOutputStream()))
                 if (!authenticate(connectedReader, connectedWriter)) {
-                    connectedSocket.close()
                     throw SecurityException("Bridge authentication failed")
                 }
 
                 connectedSocket.soTimeout = 0
                 socket = connectedSocket
+                // cancel() may have run while this connect was blocked, with no socket to close yet.
+                if (stopped) {
+                    closeConnection()
+                    return@launch
+                }
                 writer = connectedWriter
                 isConnected.set(true)
-                reconnectAttempts = 0
+                connectedAt = System.currentTimeMillis()
                 Log.info(BridgeService.bundle["network.client.connected", conf.address])
                 startReading(connectedReader)
                 startWriting()
             } catch (e: Exception) {
+                val _ = runCatching { connectedSocket.close() }
                 handleConnectionFailure(e)
             }
         }
@@ -84,17 +86,26 @@ class Client : Runnable {
 
     private fun handleConnectionFailure(e: Exception) {
         closeConnection()
-        if (reconnectAttempts < maxReconnectAttempts && isReconnecting.compareAndSet(false, true)) {
-            reconnectAttempts++
-            Log.warn("Connection failed (attempt $reconnectAttempts/$maxReconnectAttempts): ${e.message}")
-            Timer.schedule(object : Timer.Task() {
-                override fun run() {
-                    isReconnecting.set(false)
-                    connect()
-                }
-            }, reconnectDelay)
-        } else if (reconnectAttempts >= maxReconnectAttempts) {
-            Log.err("Failed to connect after $maxReconnectAttempts attempts: ${e.message}")
+        if (stopped || !isReconnecting.compareAndSet(false, true)) return
+        // The server sends no "accepted" line, so a link it closes at once (wrong secret, full) is the same outage.
+        if (connectedAt != 0L && System.currentTimeMillis() - connectedAt > BridgeTuning.STABLE_CONNECTION_MS) {
+            failures = 0
+            retryDelayMs = firstRetryDelayMs
+        }
+        connectedAt = 0L
+        val attempt = ++failures
+        // Warnings while it may still be a blip, one error, then quiet until a connection succeeds.
+        if (attempt < BridgeTuning.RECONNECT_ERROR_AFTER_ATTEMPTS) {
+            Log.warn("Connection failed (attempt $attempt): ${e.message}")
+        } else if (attempt == BridgeTuning.RECONNECT_ERROR_AFTER_ATTEMPTS) {
+            Log.err("Failed to connect after $attempt attempts, still retrying: ${e.message}")
+        }
+        val delayMs = retryDelayMs
+        retryDelayMs = (delayMs * 2).coerceAtMost(BridgeTuning.MAX_RECONNECT_DELAY_MS)
+        scope.launch {
+            delay(delayMs)
+            isReconnecting.set(false)
+            connect()
         }
     }
 
@@ -154,6 +165,7 @@ class Client : Runnable {
     }
 
     fun cancel() {
+        stopped = true
         closeConnection()
         scope.cancel()
     }

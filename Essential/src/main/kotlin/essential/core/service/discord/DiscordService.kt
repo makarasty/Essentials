@@ -28,7 +28,7 @@ class DiscordService : Plugin() {
         bundle.prefix = "[EssentialDiscord]"
 
         val url = conf.url
-        if (url.isEmpty() && !url.matches("https://discord\\.gg/[a-zA-Z0-9]{1,16}".toRegex())) {
+        if (!url.matches("https://(discord\\.gg|discord\\.com/invite)/[a-zA-Z0-9-]+".toRegex())) {
             Log.warn(bundle["config.invalid.url"])
         }
     }

@@ -94,6 +94,45 @@ class InfoMenuTest {
         if (!ipBannedBefore) Vars.netServer.admins.unbanPlayerIP(ip)
     }
 
+    /** Only Close is drawn for a higher rank, but a client can answer with any option. */
+    @Test
+    fun infoMenu_forgedOptionCannotTouchAHigherRank() {
+        val admin = admin()
+        val owner = newPlayer().first.also { setPermission(it, "owner", false) }
+
+        val infoMenu = openInfo(admin, owner)
+        val before = OwnedMenus.allocationCount
+        Menus.menuChoose(admin, infoMenu, 1)
+        Menus.menuChoose(admin, infoMenu, 2)
+
+        assertEquals(before, OwnedMenus.allocationCount, "no ban menu may open on a higher rank")
+        assertTrue(Undo.stack(admin.uuid()).isEmpty(), "a higher rank must not be kicked")
+    }
+
+    @Test
+    fun infoMenu_closingTheDurationListAsksForNoBan() {
+        val admin = admin()
+        val target = newPlayer().first
+        val banMenu = choose(admin, openInfo(admin, target), 1)
+
+        val before = OwnedMenus.allocationCount
+        for (option in listOf(-1, 7, 99)) Menus.menuChoose(admin, banMenu, option)
+
+        assertEquals(before, OwnedMenus.allocationCount, "a dismissed or closed list must not open a confirm")
+    }
+
+    @Test
+    fun infoMenu_aConfirmChecksTheRankAgain() {
+        val admin = admin()
+        val target = newPlayer().first
+        val confirmMenu = choose(admin, choose(admin, openInfo(admin, target), 1), 6)
+
+        setPermission(target, "owner", false)
+        Menus.menuChoose(admin, confirmMenu, 0)
+
+        assertFalse(Vars.netServer.admins.isIDBanned(target.uuid()), "promoted while the confirm was open")
+    }
+
     @Test
     fun infoMenu_strangerCannotKick() {
         val admin = admin()

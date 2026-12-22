@@ -14,6 +14,7 @@ import essential.common.database.WorldHistoryBuffer
 import essential.common.database.data.*
 import essential.common.database.data.plugin.WarpBlock
 import essential.common.database.data.plugin.WarpZone
+import essential.common.database.table.WorldHistoryTable
 import essential.common.event.CustomEvents
 import essential.common.log.LogType
 import essential.common.log.writeLog
@@ -74,6 +75,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import kotlin.time.TimeMark
 
 /** World history - Now stored in the database */
 private var dateformat = SimpleDateFormat("HH:mm:ss")
@@ -118,7 +120,25 @@ lateinit var actionFilter: Administration.ActionFilter
 private val motdLocaleRegex = Regex("^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")
 val worldEditSelection = mutableMapOf<String, WorldEditSelection>()
 
+/** A modified client sends up to 16k characters of anything as its locale. */
+private const val MAX_LOCALE_LENGTH = 35
+private val localeCharsRegex = Regex("[A-Za-z0-9_#-]{1,$MAX_LOCALE_LENGTH}")
+
+/** The client's locale, or "en" for one that is too long or could not be a file name. */
+internal fun safeLocale(raw: String?): String = if (raw != null && localeCharsRegex.matches(raw)) raw else "en"
+
+/** When each player last started a warp, by uuid. Game thread only. */
+internal val warpStartedAt = HashMap<String, TimeMark>()
+
+/** A walk-in zone is checked every tick, and every warp start broadcasts and writes the database. */
+internal fun tryStartWarp(uuid: String): Boolean {
+    warpStartedAt.values.removeIf { it.elapsedNow() >= WarpTuning.COOLDOWN_SECONDS.seconds }
+    return warpStartedAt.putIfAbsent(uuid, timeSource.markNow()) == null
+}
+
 internal fun normalizedMotdLocale(rawLocale: String): String? {
+    // motdLocaleRegex recurses once per subtag and overflows the stack on a long input.
+    if (rawLocale.length > MAX_LOCALE_LENGTH) return null
     val tag = Locale.forLanguageTag(rawLocale.replace('_', '-')).toLanguageTag()
     return tag.takeIf { it != "und" && motdLocaleRegex.matches(it) }
 }
@@ -271,6 +291,7 @@ fun tap(event: TapEvent) {
         pluginData.data.warpBlock.forEach { two ->
             if (two.mapName == Vars.state.map.name() && event.tile.build != null && event.tile.block().name == two.tileName && event.tile.build.tileX() == two.x && event.tile.build.tileY() == two.y) {
                 if (two.online) {
+                    if (!tryStartWarp(data.uuid)) return@forEach
                     players.forEach { p ->
                         p.send("event.tap.server", event.player.plainName(), two.description)
                     }
@@ -320,6 +341,7 @@ fun tap(event: TapEvent) {
                     Events.fire(CustomEvents.ServerUnreachable(event.player, two.ip, two.port, true))
                     continue
                 }
+                if (!tryStartWarp(data.uuid)) continue
 
                 Log.info(Bundle()["log.warp.move", event.player.plainName(), two.ip, two.port.toString()])
 
@@ -411,7 +433,7 @@ fun tap(event: TapEvent) {
 
                         if (two.action == "message") {
                             str.append(
-                                bundle["event.log.format.message", dateformat.format(two.time), who, block, two.value as String]
+                                bundle["event.log.format.message", dateformat.format(two.time), who, block, two.value?.toString().orEmpty()]
                             ).append("\n")
                         } else {
                             str.append(
@@ -948,19 +970,28 @@ fun gameOver(event: GameOverEvent) {
         for (data in players) {
             earnEXP(event.winner, data.player, data, true)
         }
+        val departed = ArrayList<Pair<PlayerData, Int>>()
         for (data in offlinePlayers) {
             // A leaver whose exit ended the match is still in players while this runs: paid above already.
             if (players.any { it.uuid == data.uuid }) continue
+            val exp = data.exp
+            val level = data.level
             earnEXP(event.winner, data.player, data, false)
+            departed.add(data to data.exp - exp)
+            // The reward reaches the row as a delta below. Left on this copy, a save would write the
+            // leave-time exp plus the reward over what the player has earned on another server since.
+            data.exp = exp
+            data.level = level
         }
         // An online player's exp mutation above rides along on whatever next persists that PlayerData -
         // their own eventual leave, if nothing sooner. A player already offline has no such next write:
         // this object is dropped for good below, so the EXP earnEXP just computed for them has to be
         // persisted here or it never reaches the database at all.
         if (offlinePlayers.isNotEmpty()) {
-            val toPersist = offlinePlayers.toList()
+            val stillHere = offlinePlayers.filter { data -> players.any { it.uuid == data.uuid } }
             scope.launch {
-                for (data in toPersist) data.update()
+                for (data in stillHere) data.update()
+                for ((data, gain) in departed) data.addExpAfterLeave(gain)
             }
         }
     }
@@ -1390,6 +1421,9 @@ private val blacklistPatterns = HashMap<String, Regex>()
 
 @Event
 fun connectPacket(event: ConnectPacketEvent) {
+    // This event fires before the engine copies the locale onto the player.
+    event.packet.locale = safeLocale(event.packet.locale)
+
     if (conf.feature.blacklist.enabled) {
         pluginData.data.blacklistedNames.forEach { text ->
             // Compiled only in regex mode, and once per entry: a plain-text entry such as "[admin]" is
@@ -1640,7 +1674,7 @@ fun attachPlayerData(playerData: PlayerData, announce: Boolean) {
         if (permission.isAlert) {
             if (permission.alertMessage.isEmpty()) {
                 players.forEach { data ->
-                    data.send("event.player.joined", player.con())
+                    data.send("event.player.joined", player.plainName())
                 }
             } else {
                 Call.sendMessage(permission.alertMessage)
@@ -1884,7 +1918,8 @@ private fun addLog(log: TileLog) {
     }
     WorldHistoryBuffer.enqueue(
         time = log.time,
-        player = log.player,
+        // A colour-per-letter name is longer than the column, and a rejected insert is requeued forever.
+        player = log.player.fitTo(WorldHistoryTable.player),
         action = log.action,
         x = log.x,
         y = log.y,

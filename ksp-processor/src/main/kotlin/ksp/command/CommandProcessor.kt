@@ -8,6 +8,9 @@ import com.google.devtools.ksp.validate
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
+import com.squareup.kotlinpoet.KModifier
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
+import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.ksp.writeTo
 
 class CommandProcessor(
@@ -77,13 +80,13 @@ class CommandProcessor(
         val serverSymbols = resolver.getSymbolsWithAnnotation(ServerCommand::class.qualifiedName!!)
         val clientSymbols = resolver.getSymbolsWithAnnotation(ClientCommand::class.qualifiedName!!)
 
-        val unprocessedServer = serverSymbols.filter { !it.validate() }.toList()
-        val unprocessedClient = clientSymbols.filter { !it.validate() }.toList()
+        val unprocessedServer = serverSymbols.filter { !it.validate(apiFeatures = apiFeatures) }.toList()
+        val unprocessedClient = clientSymbols.filter { !it.validate(apiFeatures = apiFeatures) }.toList()
 
         // 서버 명령어 생성 - 패키지별로 그룹화
         if (serverSymbols.any()) {
             val serverFunctions = serverSymbols
-                .filter { it is KSFunctionDeclaration && it.validate() }
+                .filter { it is KSFunctionDeclaration && it.validate(apiFeatures = apiFeatures) }
                 .map { it as KSFunctionDeclaration }
                 .toList()
 
@@ -103,7 +106,7 @@ class CommandProcessor(
         // 클라이언트 명령어 생성 - 패키지별로 그룹화
         if (clientSymbols.any()) {
             val clientFunctions = clientSymbols
-                .filter { it is KSFunctionDeclaration && it.validate() }
+                .filter { it is KSFunctionDeclaration && it.validate(apiFeatures = apiFeatures) }
                 .map { it as KSFunctionDeclaration }
                 .toList()
 
@@ -163,6 +166,27 @@ class CommandProcessor(
             .addImport("arc", "Events")
             .addImport("mindustry.game", "EventType")
             .addImport("java.util.concurrent", "ConcurrentHashMap")
+            // A placeholder has to outlive the one invocation that made it: /login keeps its
+            // device-conflict confirmation on this object, and a fresh one per invocation made
+            // that loop unreachable.
+            .addProperty(
+                PropertySpec.builder(
+                    "temporaryData",
+                    ClassName("java.util.concurrent", "ConcurrentHashMap").parameterizedBy(
+                        ClassName("kotlin", "String"),
+                        ClassName("essential.common.database.data", "PlayerData")
+                    ),
+                    KModifier.PRIVATE
+                ).initializer("ConcurrentHashMap()").build()
+            )
+            // Dropped when the player leaves, so a confirmation never carries into a later session.
+            .addProperty(
+                PropertySpec.builder(
+                    "dropTemporaryData",
+                    ClassName("arc.func", "Cons").parameterizedBy(ClassName("mindustry.game", "EventType", "PlayerLeave")),
+                    KModifier.PRIVATE
+                ).initializer("Cons·{·temporaryData.remove(it.player.uuid())·}").build()
+            )
             .addFunction(generateRegisterClientCommandsFunction(functions))
 
         val fileSpec = builder.build()
@@ -259,12 +283,9 @@ class CommandProcessor(
             .addCode(
                 """
                 val commands = Commands()
-                // A placeholder has to outlive the one invocation that made it: /login keeps its
-                // device-conflict confirmation on this object, and a fresh one per invocation made
-                // that loop unreachable. Dropped when the player leaves, so a confirmation never
-                // carries into a later session.
-                val temporaryData = ConcurrentHashMap<String, PlayerData>()
-                Events.on(EventType.PlayerLeave::class.java) { temporaryData.remove(it.player.uuid()) }
+                // Registration runs again on every /reload; removing first keeps exactly one listener.
+                Events.remove(EventType.PlayerLeave::class.java, dropTemporaryData)
+                Events.on(EventType.PlayerLeave::class.java, dropTemporaryData)
 
                 val clientCommands = listOf(
                 ${

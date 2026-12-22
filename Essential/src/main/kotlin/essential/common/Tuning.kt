@@ -179,3 +179,9 @@ internal object CommandCooldownTuning {
     /** Least time between two /report or two /ranking from one non-admin player, in seconds. */
     const val DATABASE_COMMAND_SECONDS = 10
 }
+
+/** Server warps started by walking into a zone or tapping one. */
+internal object WarpTuning {
+    /** Least time between two warps one player starts, in seconds. */
+    const val COOLDOWN_SECONDS = 5
+}

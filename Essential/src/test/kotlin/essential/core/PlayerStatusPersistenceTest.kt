@@ -113,6 +113,9 @@ class PlayerStatusPersistenceTest {
             targetData.status["record.turret.zenith.kill"] = "15"
             targetData.status["record.time.chat"] = "400"
 
+            sourceData.chatMuted = true
+            sourceData.strictMode = true
+
             runBlocking {
                 assertTrue(sourceData.update())
                 assertTrue(targetData.update())
@@ -128,6 +131,8 @@ class PlayerStatusPersistenceTest {
                     "Merging accounts sums their counters, the way it already sums the columns."
                 )
                 assertEquals("7", merged.status["record.map.clear.count"])
+                assertTrue(merged.chatMuted, "merging must not lift the source's mute")
+                assertTrue(merged.strictMode, "merging must not lift the source's strict mode")
 
                 // A .time key is a System.currentTimeMillis stamp: summed, it lands in the future and
                 // the ten-second window reading it never closes again, awarding QuillKiller for good.

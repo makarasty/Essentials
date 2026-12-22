@@ -10,6 +10,24 @@ internal object WebServerTuning {
     /** Requests one remote address may make per refill period before it is rate limited. */
     const val RATE_LIMIT_REQUESTS = 300
 
+    /** What a multipart map upload may add around the file itself, in bytes. */
+    const val UPLOAD_FRAMING_LIMIT = 64 * 1024L
+
+    /** Longest side of an uploaded map, in tiles; the editor's own limit on current builds, 9999 on older ones. */
+    const val MAX_MAP_SIDE = 800
+
+    /** Failed logins one remote address may make for one account ID within the window below. */
+    const val LOGIN_FAILURE_LIMIT = 10
+
+    /** Span over which failed logins are counted, in milliseconds. */
+    const val LOGIN_FAILURE_WINDOW_MS = 60_000L
+
+    /** Address and account ID pairs counted at once; past this the oldest is forgotten. */
+    const val LOGIN_TRACKED_LIMIT = 10_000
+
+    /** Largest login request body accepted, in bytes. */
+    const val LOGIN_BODY_LIMIT = 4096L
+
     /** Period after which the rate limit is refilled, in minutes. */
     const val RATE_LIMIT_REFILL_MINUTES = 1
 }

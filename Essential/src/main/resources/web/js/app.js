@@ -341,6 +341,8 @@ function setupLoginForm() {
                 return response.json().then(data => {
                     throw new Error(data.message || window.i18n.translate('login.error.forbidden'));
                 });
+            } else if (response.status === 429) {
+                throw new Error(window.i18n.translate('login.error.too_many'));
             } else {
                 throw new Error(window.i18n.translate('login.error.credentials'));
             }
@@ -1592,26 +1594,26 @@ function loadServerHistory() {
 
             if (mode === 'pvp') {
                 if (resourceCard) resourceCard.style.display = 'flex';
-                if (resourceTitle) resourceTitle.textContent = '팀별 자원량';
-                if (unitsTitle) unitsTitle.textContent = '팀별 유닛 수';
-                if (buildingsTitle) buildingsTitle.textContent = '팀별 건물 수';
+                if (resourceTitle) resourceTitle.textContent = window.i18n.translate('server.chart.team_resources');
+                if (unitsTitle) unitsTitle.textContent = window.i18n.translate('server.chart.team_units');
+                if (buildingsTitle) buildingsTitle.textContent = window.i18n.translate('server.chart.team_buildings');
 
                 drawMultiLineChart('resources-chart-container', history, 'teamResources');
                 drawMultiLineChart('units-chart-container', history, 'teamUnits');
                 drawMultiLineChart('buildings-chart-container', history, 'teamBuildings');
             } else if (mode === 'wave') {
                 if (resourceCard) resourceCard.style.display = 'flex';
-                if (resourceTitle) resourceTitle.textContent = '코어 자원량';
-                if (unitsTitle) unitsTitle.textContent = '맵 유닛 수';
-                if (buildingsTitle) buildingsTitle.textContent = '맵 건물 수';
+                if (resourceTitle) resourceTitle.textContent = window.i18n.translate('server.chart.core_resources');
+                if (unitsTitle) unitsTitle.textContent = window.i18n.translate('server.chart.units');
+                if (buildingsTitle) buildingsTitle.textContent = window.i18n.translate('server.chart.buildings');
 
                 drawMultiLineChart('resources-chart-container', history, 'resources');
                 drawChart('units-chart-container', history, p => p.units, '#f59e0b');
                 drawChart('buildings-chart-container', history, p => p.buildings, '#f97316');
             } else {
                 if (resourceCard) resourceCard.style.display = 'none';
-                if (unitsTitle) unitsTitle.textContent = '맵 유닛 수';
-                if (buildingsTitle) buildingsTitle.textContent = '맵 건물 수';
+                if (unitsTitle) unitsTitle.textContent = window.i18n.translate('server.chart.units');
+                if (buildingsTitle) buildingsTitle.textContent = window.i18n.translate('server.chart.buildings');
 
                 drawChart('units-chart-container', history, p => p.units, '#f59e0b');
                 drawChart('buildings-chart-container', history, p => p.buildings, '#f97316');
@@ -1965,42 +1967,10 @@ const MINDISTRY_COLORS = {
     'blast-compound': '#ef4444',
     'pyratite': '#f97316',
     'spore-pod': '#a855f7',
-    'beryl': '#86efac',
+    'beryllium': '#86efac',
     'tungsten': '#cbd5e1',
     'oxide': '#e2e8f0',
-    'carbonate': '#dfd2bc'
-};
-
-const KEY_TRANSLATIONS = {
-    // Teams
-    'sharded': '샤디드 (Sharded)',
-    'crux': '크럭스 (Crux)',
-    'derelict': '버려진 팀 (Derelict)',
-    'green': '그린 팀 (Green)',
-    'blue': '블루 팀 (Blue)',
-    'purple': '퍼플 팀 (Purple)',
-    
-    // Items
-    'copper': '구리 (Copper)',
-    'lead': '납 (Lead)',
-    'metaglass': '메타글라스 (Metaglass)',
-    'graphite': '흑연 (Graphite)',
-    'sand': '모래 (Sand)',
-    'coal': '석탄 (Coal)',
-    'titanium': '티타늄 (Titanium)',
-    'thorium': '토륨 (Thorium)',
-    'scrap': '고철 (Scrap)',
-    'silicon': '실리콘 (Silicon)',
-    'plastanium': '플라스타늄 (Plastanium)',
-    'phase-fabric': '설상 천 (Phase Fabric)',
-    'surge-alloy': '서지 합금 (Surge Alloy)',
-    'blast-compound': '폭발물 (Blast Compound)',
-    'pyratite': '파이라타이트 (Pyratite)',
-    'spore-pod': '포자 (Spore Pod)',
-    'beryl': '녹주석 (Beryl)',
-    'tungsten': '텅스텐 (Tungsten)',
-    'oxide': '산화물 (Oxide)',
-    'carbonate': '탄산염 (Carbonate)'
+    'carbide': '#dfd2bc'
 };
 
 function getColor(key) {
@@ -2017,8 +1987,10 @@ function getColor(key) {
 }
 
 function translateKey(key) {
-    const lower = key.toLowerCase();
-    return KEY_TRANSLATIONS[lower] || key;
+    const i18nKey = `name.${key.toLowerCase()}`;
+    const name = window.i18n.translate(i18nKey);
+    // translate() echoes an unknown key; modded items and extra teams keep their own name
+    return name === i18nKey ? key : name;
 }
 
 function drawMultiLineChart(containerId, dataPoints, dataKey) {

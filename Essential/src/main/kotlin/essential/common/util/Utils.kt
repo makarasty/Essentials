@@ -5,7 +5,7 @@ import essential.common.database.data.PlayerData
 import essential.common.players
 import essential.common.timeSource
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
@@ -16,14 +16,14 @@ import kotlin.time.TimeMark
 @OptIn(ExperimentalTime::class)
 fun currentTime(): String {
     return Clock.System.now()
-        .toLocalDateTime(TimeZone.currentSystemDefault()).toHString()
+        .toLocalDateTime(TimeZoneContext.System.currentTimeZone()).toHString()
 }
 
 
 /** Get player information by UUID from the plugin */
 fun findPlayerData(uuid: String): PlayerData? = players.byUuid(uuid)
 
-// shortcut: one entry per command and uuid, never pruned; a few bytes each, prune if it ever shows up in a heap dump.
+/** One entry per command and uuid, never pruned: a few bytes each, for the life of the process. */
 private val commandCooldowns = ConcurrentHashMap<String, TimeMark>()
 
 /**

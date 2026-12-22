@@ -92,6 +92,12 @@ internal object CommandsTuning {
 
     /** Pause between two passes of the /router name animation, in milliseconds. */
     const val ROUTER_PAUSE_MS = 5000
+
+    /** Most units one /spawn creates, all on the game thread before the next tick. */
+    const val SPAWN_UNIT_LIMIT = 500
+
+    /** Width of the players.account_id column. */
+    const val ACCOUNT_ID_MAX_LENGTH = 50
 }
 
 /** Starting a vote from the /vote command. The running vote itself is tuned in service/vote/Tuning.kt. */

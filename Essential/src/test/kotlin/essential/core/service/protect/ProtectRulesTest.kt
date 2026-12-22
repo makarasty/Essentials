@@ -6,12 +6,16 @@ import essential.core.CoreConfig
 import essential.core.Main
 import kotlinx.coroutines.runBlocking
 import mindustry.Vars
+import mindustry.content.Blocks
 import mindustry.game.EventType
+import mindustry.game.Rules
+import mindustry.game.Team
 import mindustry.net.NetConnection
 import mindustry.net.Packets
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -113,6 +117,47 @@ class ProtectRulesTest {
         connect(desktop, player.uuid(), mobile = false)
         PluginTest.pumpApp()
         assertFalse(desktop.kicked, "a desktop player was caught by the mobile rule")
+    }
+
+    @Test
+    fun sharing_a_banned_players_name_does_not_ban() {
+        val info = Vars.netServer.admins.getInfo("banned-name-owner")
+        info.names.add("a name two people use")
+        info.ips.add("198.51.100.7")
+        runBlocking { createBanInfo(info, "test ban") }
+        useDatabaseBans(true)
+
+        val namesake = connection("203.0.113.9")
+        connect(namesake, "namesake-uuid", "a name two people use")
+        assertFalse(PluginTest.waitUntil(2000) { namesake.kicked }, "kicked for sharing a banned player's name")
+
+        val banned = connection("203.0.113.10")
+        connect(banned, "banned-name-owner")
+        assertTrue(PluginTest.waitUntil(15000) { banned.kicked }, "the banned uuid was let in")
+    }
+
+    @Test
+    fun only_a_destroyed_core_sets_off_the_core_blast() {
+        val originalRules = Vars.state.rules
+        val destroyed = Vars.world.tile(10, 10)
+        val neighbour = Vars.world.tile(12, 10)
+        try {
+            Vars.state.rules = Rules().also {
+                it.pvp = true
+                it.coreCapture = true
+            }
+            ProtectService.conf.pvp.destroyCore = true
+            destroyed.setBlock(Blocks.copperWall, Team.crux)
+            neighbour.setBlock(Blocks.copperWall, Team.sharded)
+
+            blockDestroy(EventType.BlockDestroyEvent(destroyed))
+
+            assertEquals(Blocks.copperWall, neighbour.block(), "an ordinary wall set off the core blast")
+        } finally {
+            destroyed.setBlock(Blocks.air)
+            neighbour.setBlock(Blocks.air)
+            Vars.state.rules = originalRules
+        }
     }
 
     @Test

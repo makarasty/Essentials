@@ -722,7 +722,7 @@ object Trigger {
                 // data is the entry being iterated, so there is nothing to look up; parsed once a tick.
                 val frozenAt = data.status["freeze"]
                 if (frozenAt != null) {
-                    val split = frozenAt.toString().split("/")
+                    val split = frozenAt.split("/")
                     val x = split[0].toFloat()
                     val y = split[1].toFloat()
                     val player = data.player
@@ -823,6 +823,7 @@ object Trigger {
                                 break
                             }
                         }
+                        if (!tryStartWarp(data.uuid)) break
 
                         Log.info(Bundle()["log.warp.move", data.player.plainName(), two.ip, two.port.toString()])
 

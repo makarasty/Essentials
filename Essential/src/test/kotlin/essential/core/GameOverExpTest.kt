@@ -5,7 +5,9 @@ import PluginTest.Companion.joinPlayer
 import PluginTest.Companion.leavePlayer
 import PluginTest.Companion.loadGame
 import PluginTest.Companion.newPlayer
+import PluginTest.Companion.waitUntil
 import essential.common.database.data.getPlayerData
+import essential.common.database.table.PlayerTable
 import essential.common.mapStartTime
 import essential.common.offlinePlayers
 import essential.common.timeSource
@@ -15,6 +17,9 @@ import arc.Events
 import mindustry.game.EventType.GameOverEvent
 import mindustry.game.EventType.WorldLoadEvent
 import mindustry.game.Team
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.r2dbc.transactions.suspendTransaction
+import org.jetbrains.exposed.v1.r2dbc.update
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -147,6 +152,42 @@ class GameOverExpTest {
             assertTrue(
                 (reloaded ?: fail("player row disappeared")).exp > 0,
                 "EXP earned by an already-offline player must be persisted, not only mutated in memory"
+            )
+        } finally {
+            Vars.state.rules.pvp = previousPvp
+            mapStartTime = previousMapStart
+            offlinePlayers.removeIf { it.uuid == data.uuid }
+        }
+    }
+
+    /** The player is on a fleet: between leaving and the game ending they earn exp on another server. */
+    @Test
+    fun aLeaversMatchExpIsAddedToWhatTheyEarnedElsewhere() {
+        val (player, data) = newPlayer()
+        val previousPvp = Vars.state.rules.pvp
+        val previousMapStart = mapStartTime
+        try {
+            data.player.team(Team.sharded)
+            Vars.state.rules.pvp = true
+            mapStartTime = timeSource.markNow().minus(6.minutes)
+
+            leavePlayer(player)
+            assertTrue(
+                waitUntil(10000) { runBlocking { getPlayerData(data.uuid) }?.lastLogoutDate != null },
+                "the leave was never saved"
+            )
+            runBlocking {
+                suspendTransaction {
+                    PlayerTable.update({ PlayerTable.uuid eq data.uuid }) { it[PlayerTable.exp] = 1000 }
+                }
+            }
+            val expected = 1000 + ((data.currentPlayTime + ExpTuning.PVP_BONUS) * data.expMultiplier).toInt()
+
+            Events.fire(GameOverEvent(Team.sharded))
+
+            assertTrue(
+                waitUntil(10000) { runBlocking { getPlayerData(data.uuid) }?.exp == expected },
+                "expected $expected, the row holds ${runBlocking { getPlayerData(data.uuid) }?.exp}"
             )
         } finally {
             Vars.state.rules.pvp = previousPvp

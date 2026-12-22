@@ -16,7 +16,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AchievementLeaveTest {
@@ -37,6 +37,8 @@ class AchievementLeaveTest {
         pumpApp()
     }
 
+    private fun row(uuid: String) = runBlocking { getPlayerData(uuid) }
+
     @Test
     fun leavingAPvpGameOnTheLosingSideIsCreditedOnce() {
         val (player, data) = newPlayer()
@@ -48,29 +50,26 @@ class AchievementLeaveTest {
             // The real leave path, so core's own handler runs first and takes the player out of
             // `players` before the achievements one looks for them.
             leavePlayer(player)
+            assertTrue(waitUntil(10000) { row(data.uuid)?.lastLogoutDate != null }, "the leave was never saved")
+
+            // What another server writes after the leave has to survive the award.
+            val elsewhere = row(data.uuid)!!
+            elsewhere.status["record.wave"] = "7"
+            runBlocking { elsewhere.update() }
 
             achievementGameover(EventType.GameOverEvent(Team.crux))
-            assertEquals(
-                "1",
-                data.status["record.pvp.leave.lose"],
-                "A player who left a pvp game their team then lost must be credited."
-            )
-
-            achievementGameover(EventType.GameOverEvent(Team.crux))
-            assertEquals(
-                "1",
-                data.status["record.pvp.leave.lose"],
-                "A player who never came back must not be credited again by later games."
-            )
-
             // The counter has to reach the row: the player left before it moved, so nothing else
             // will ever write it, and a counter that only lives in memory can never reach 10.
             assertTrue(
-                waitUntil(10000) {
-                    runBlocking { getPlayerData(player.uuid()) }
-                        ?.status?.get("record.pvp.leave.lose") == "1"
-                },
-                "The increment must be written to the players row."
+                waitUntil(10000) { row(data.uuid)?.status?.get("record.pvp.leave.lose") == "1" },
+                "A player who left a pvp game their team then lost must be credited."
+            )
+            assertEquals("7", row(data.uuid)?.status?.get("record.wave"), "a change made since the leave was lost")
+
+            achievementGameover(EventType.GameOverEvent(Team.crux))
+            assertFalse(
+                waitUntil(1000) { row(data.uuid)?.status?.get("record.pvp.leave.lose") != "1" },
+                "A player who never came back must not be credited again by later games."
             )
         } finally {
             Vars.state.rules.pvp = wasPvp
@@ -88,8 +87,8 @@ class AchievementLeaveTest {
             leavePlayer(player)
 
             achievementGameover(EventType.GameOverEvent(player.team()))
-            assertNull(
-                data.status["record.pvp.leave.lose"],
+            assertFalse(
+                waitUntil(1000) { row(data.uuid)?.status?.get("record.pvp.leave.lose") != null },
                 "Leaving a game the team went on to win is not leaving and losing."
             )
         } finally {
@@ -109,8 +108,8 @@ class AchievementLeaveTest {
             achievementPlayerJoin(EventType.PlayerJoin(player))
 
             achievementGameover(EventType.GameOverEvent(Team.crux))
-            assertNull(
-                data.status["record.pvp.leave.lose"],
+            assertFalse(
+                waitUntil(1000) { row(data.uuid)?.status?.get("record.pvp.leave.lose") != null },
                 "Someone who came back and played the game out did not leave and lose it."
             )
         } finally {

@@ -263,6 +263,13 @@ class ClientCommandTest {
 
         // todo call effect mock
 
+        // Longer than the column: saved, it would fail every later save of the row.
+        // First, because the commands below answer in any order and only the last message is kept.
+        val tooLong = "f".repeat(40)
+        clientCommand.handleMessage("/effect 0 $tooLong", player)
+        assertTrue(PluginTest.waitUntil(5000) { playerData.lastReceivedMessage == err("command.effect.no.color") })
+        assertTrue(playerData.effectColor != tooLong)
+
         // Disable all other player effects
         clientCommand.handleMessage("/effect off", player)
 
@@ -1181,6 +1188,26 @@ class ClientCommandTest {
 
         // Test with invalid spawn type
         clientCommand.handleMessage("/spawn invalidtype dagger", player)
+
+        // Over the cap: the whole loop runs on the game thread.
+        clientCommand.handleMessage("/spawn unit dagger 501", player)
+        assertEquals(err("command.spawn.number"), playerData.lastReceivedMessage)
+
+        // A double space is an empty argument, which used to throw.
+        clientCommand.handleMessage("/spawn unit dagger  crux", player)
+        assertEquals(err("command.spawn.number"), playerData.lastReceivedMessage)
+
+        // /dps off the map has no tile to build on.
+        val (x, y, meter) = Triple(player.x(), player.y(), dpsTile)
+        try {
+            dpsTile = null
+            player.set(-100f, -100f)
+            clientCommand.handleMessage("/dps", player)
+            assertTrue(dpsTile == null)
+        } finally {
+            player.set(x, y)
+            dpsTile = meter
+        }
     }
 
     @Test

@@ -19,12 +19,17 @@ import java.net.Socket
 import java.net.SocketException
 import java.time.LocalDateTime
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-class Server(private var server: ServerSocket? = null) : Runnable {
+class Server(
+    private var server: ServerSocket? = null,
+    private val handshakeTimeoutMs: Long = BridgeTuning.HANDSHAKE_TIMEOUT_MS
+) : Runnable {
     companion object {
         fun bind(port: Int): Server? = try {
             Server(ServerSocket(port))
@@ -35,12 +40,24 @@ class Server(private var server: ServerSocket? = null) : Runnable {
 
     var lastSentMessage: String = ""
     val clients = CopyOnWriteArrayList<Socket>()
+    // A connection holds its thread for as long as it lives, so nothing may queue: one thread each.
     private val executor = ThreadPoolExecutor(
-        BridgeTuning.SERVER_CORE_THREADS,
-        BridgeTuning.SERVER_MAX_THREADS,
+        0,
+        BridgeTuning.MAX_CLIENTS,
         BridgeTuning.SERVER_THREAD_KEEP_ALIVE_SECONDS,
         TimeUnit.SECONDS,
-        ArrayBlockingQueue(BridgeTuning.SERVER_QUEUE_CAPACITY),
+        SynchronousQueue(),
+        ThreadPoolExecutor.AbortPolicy()
+    )
+
+    // A single thread for outgoing lines: sendAll is called from the game thread, and order has to hold.
+    private val sender = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(BridgeTuning.SERVER_SEND_QUEUE_CAPACITY),
+        { Thread(it, "bridge-server-sender").apply { isDaemon = true } },
         ThreadPoolExecutor.AbortPolicy()
     )
 
@@ -67,6 +84,7 @@ class Server(private var server: ServerSocket? = null) : Runnable {
 
     fun shutdown() {
         executor.shutdownNow()
+        sender.shutdownNow()
         try {
             server?.close()
         } catch (e: IOException) {
@@ -76,28 +94,43 @@ class Server(private var server: ServerSocket? = null) : Runnable {
 
     fun sendAll(type: String, msg: String) {
         val encodedMessage = encodeBridgePayload(msg)
+        try {
+            sender.execute { writeToClients(type, encodedMessage) }
+        } catch (_: RejectedExecutionException) {
+            Log.warn("Bridge message queue is full")
+        }
+    }
+
+    private fun writeToClients(type: String, encodedMessage: String) {
         for (socket in clients) {
+            // A peer that stops reading blocks the write with no timeout; closing the socket frees it.
+            val stall = closeAfter(socket, BridgeTuning.SEND_TIMEOUT_MS)
             try {
-                synchronized(socket) {
-                    val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream()))
-                    writer.write(type)
-                    writer.newLine()
-                    writer.write(encodedMessage)
-                    writer.newLine()
-                    writer.flush()
-                }
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream()))
+                writer.write(type)
+                writer.newLine()
+                writer.write(encodedMessage)
+                writer.newLine()
+                writer.flush()
             } catch (_: IOException) {
                 clients.remove(socket)
                 try {
                     socket.close()
                 } catch (_: IOException) {
                 }
+            } finally {
+                stall.cancel(false)
             }
         }
     }
 
-    private fun authenticate(socket: Socket, reader: BufferedReader, writer: BufferedWriter): Boolean {
-        socket.soTimeout = BridgeTuning.AUTH_READ_TIMEOUT_MS
+    /** Closes [socket] unless the returned future is cancelled within [millis]. */
+    private fun closeAfter(socket: Socket, millis: Long): CompletableFuture<Void> = CompletableFuture.runAsync(
+        { val _ = runCatching { socket.close() } },
+        CompletableFuture.delayedExecutor(millis, TimeUnit.MILLISECONDS)
+    )
+
+    private fun authenticate(reader: BufferedReader, writer: BufferedWriter): Boolean {
         val challenge = createBridgeChallenge()
         writer.write("auth-challenge")
         writer.newLine()
@@ -105,12 +138,10 @@ class Server(private var server: ServerSocket? = null) : Runnable {
         writer.newLine()
         writer.flush()
 
-        val command = readBridgeLine(reader)
-        val response = readBridgeLine(reader)
-        val authenticated = command == "auth-response" && response != null &&
+        val command = readBridgeLine(reader, BridgeTuning.MAX_AUTH_LINE_LENGTH)
+        val response = readBridgeLine(reader, BridgeTuning.MAX_AUTH_LINE_LENGTH)
+        return command == "auth-response" && response != null &&
             isValidBridgeAuthentication(conf.sharedSecret, challenge, response)
-        socket.soTimeout = 0
-        return authenticated
     }
 
     fun start(socket: Socket) {
@@ -118,7 +149,17 @@ class Server(private var server: ServerSocket? = null) : Runnable {
             socket.use {
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
                 val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream()))
-                if (!authenticate(socket, reader, writer)) {
+                // Absolute, not soTimeout: that restarts on every byte, so a slow drip would keep the slot.
+                val deadline = closeAfter(socket, handshakeTimeoutMs)
+                val authenticated = try {
+                    authenticate(reader, writer)
+                } catch (e: IOException) {
+                    Log.warn("Bridge handshake from @ failed: @", socket.inetAddress.hostAddress, e.message)
+                    return
+                } finally {
+                    deadline.cancel(false)
+                }
+                if (!authenticated) {
                     Log.warn("Rejected unauthenticated bridge connection from @", socket.inetAddress.hostAddress)
                     return
                 }
@@ -189,6 +230,8 @@ class Server(private var server: ServerSocket? = null) : Runnable {
 
     private fun writeCrashReport(stacktrace: String) {
         if (stacktrace.toByteArray().size > BridgeTuning.MAX_CRASH_REPORT_LENGTH) return
-        rootPath.child("report/${LocalDateTime.now().withNano(0)}.txt").writeString(stacktrace)
+        // No ':' in the name: Windows cannot create such a file.
+        val time = LocalDateTime.now().withNano(0).toString().replace(':', '-')
+        rootPath.child("report/$time.txt").writeString(stacktrace)
     }
 }

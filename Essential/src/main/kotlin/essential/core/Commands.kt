@@ -2,7 +2,6 @@ package essential.core
 
 import arc.Core
 import arc.Events
-import arc.graphics.Color
 import arc.graphics.Colors
 import arc.util.*
 import arc.util.Timer
@@ -400,6 +399,11 @@ class Commands {
 
     @ClientCommand("changepw", "<new_password> <password_repeat>", "Change account password.")
     fun changePassword(playerData: PlayerData, arg: Array<out String>) {
+        // An unrecognised device only presents the uuid: a password it set would open the owner's account.
+        if (Permission.heldBack(playerData)) {
+            playerData.err("command.permission.false")
+            return
+        }
         scope.launch {
             if (arg[0] != arg[1]) {
                 playerData.err("command.changePw.same")
@@ -411,9 +415,16 @@ class Commands {
                 return@launch
             }
 
-            val password = BCrypt.hashpw(arg[0], BCrypt.gensalt())
+            // A name too long for account_id keeps the current login id instead of failing the whole write.
             val accountID =
-                if (!ModuleRuntime.isPasswordAuthenticationEnabled()) playerData.name else null
+                if (ModuleRuntime.isPasswordAuthenticationEnabled()) null
+                else playerData.name.takeIf { it.length <= CommandsTuning.ACCOUNT_ID_MAX_LENGTH }
+            if (accountID == null && playerData.accountID == null) {
+                // A password without a login id could never be used.
+                playerData.err("command.changePw.failed")
+                return@launch
+            }
+            val password = BCrypt.hashpw(arg[0], BCrypt.gensalt())
             // Credentials are written on their own: a full-row save of a stale
             // copy of this account, on this or another server, used to put the
             // previous hash back and bring the "outdated format" error again.
@@ -480,10 +491,11 @@ class Commands {
 
     @ClientCommand("dps", description = "Create damage per seconds meter block")
     fun dps(playerData: PlayerData) {
-        val currentTile = playerData.player.tileOn()
         val currentUnit = playerData.player.unit()
 
         if (dpsTile == null) {
+            // Null off the map, over the void.
+            val currentTile = playerData.player.tileOn() ?: return
             Call.constructFinish(
                 currentTile,
                 Blocks.thoriumWallLarge,
@@ -523,15 +535,10 @@ class Commands {
                     if (arg[0].toInt() <= playerData.level) {
                         playerData.effectLevel = arg[0].toShortOrNull()
                         if (arg.size == 2) {
-                            try {
-                                if (Colors.get(arg[1]) == null) {
-                                    Color.valueOf(arg[1])
-                                }
-
+                            // Color.valueOf reads any length, and over 20 characters effect_color rejects every later save of the row.
+                            if (Colors.get(arg[1]) != null || arg[1].matches(Regex("#?(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})"))) {
                                 playerData.effectColor = arg[1]
-                            } catch (_: IllegalArgumentException) {
-                                playerData.err("command.effect.no.color")
-                            } catch (_: StringIndexOutOfBoundsException) {
+                            } else {
                                 playerData.err("command.effect.no.color")
                             }
                         }
@@ -758,7 +765,6 @@ class Commands {
                 Call.menu(playerData.player.con(), selfInfoMenu, bundle["info.title"], show(playerData), arrayOf(arrayOf(bundle[close])))
             }
         } else if (Permission.check(playerData, "info.other")) {
-            var targetData: PlayerData? = null
             var isBanned = false
 
             fun unbanPlayer(data: PlayerData?) {
@@ -815,11 +821,16 @@ class Commands {
                 arrayOf(bundle[close])
             )
 
+            // Asked again at every click: a client can answer with a button that was never drawn, and
+            // ranks change while a dialog is open.
+            fun mayAct(target: PlayerData) = Permission.check(playerData, "info.other") &&
+                !Permission.check(target, "info.other") && Permission.outranks(playerData, target)
+
             fun open(other: PlayerData) {
                 val info = Vars.netServer.admins.getInfo(other.uuid)
                 isBanned = Vars.netServer.admins.isIDBanned(other.uuid) || Vars.netServer.admins.isIPBanned(info.lastIP)
                 val banned = "\n${bundle["info.banned"]}: $isBanned"
-                val menu = if (Permission.check(other, "info.other")) {
+                val menu = if (!mayAct(other)) {
                     arrayOf(arrayOf(bundle[close]))
                 } else if (other.player.con() == null) {
                     if (!isBanned) offlineControlMenus else offlineUnbanControlMenus
@@ -828,7 +839,6 @@ class Commands {
                 } else {
                     unbanControlMenus
                 }
-                targetData = other
                 // Registered here rather than at the top of the command, and that placement is
                 // the fix rather than a tidy-up: a menu id is free until it is shown, and this
                 // is the only place that shows one. Registering above meant every /info that
@@ -837,9 +847,13 @@ class Commands {
                 // offline target left one claimed across a database round-trip that the next
                 // command could take. Register and show are one main-thread turn apart now.
                 val mainMenu = OwnedMenus.register(playerData) { p, select ->
+                    // 0 is Close, a negative number a dismissed dialog.
+                    if (select !in 1..2 || !mayAct(other)) return@register
                     when (select) {
                         1 if !isBanned -> {
-                            val innerMenu = OwnedMenus.register(playerData) { _, s ->
+                            val innerMenu = OwnedMenus.register(playerData) banChoice@{ _, s ->
+                                // Dismissed (-1) or Close (7) must not reach the confirm with a zero duration.
+                                if (s !in 0..6) return@banChoice
                                 val time: Int = when (s) {
                                     0 -> 10
                                     1 -> 60
@@ -869,54 +883,50 @@ class Commands {
                                         Confirm.ask(
                                             playerData, bundle["info.tempBan.title"], bundle["info.tempBan.confirm", timeText] + lineBreak
                                         ) { _ ->
-                                            require(targetData != null) {
-                                                "DB error?"
-                                            }
-                                            targetData!!.banExpireDate =
+                                            if (!mayAct(other)) return@ask playerData.err("command.permission.false")
+                                            other.banExpireDate =
                                                 Clock.System.now().plus(time.minutes).toLocalDateTime(systemTimezone)
                                             // The ban itself is applied below regardless (banPlayerID does
                                             // not depend on this row), so a failed write here is a durability
                                             // problem, not a "nothing happened" one - the admin is told rather
-                                            // than the confirm silently going through. Captured now: targetData
-                                            // is a mutable var that a later /info call can repoint before this
-                                            // coroutine's Core.app.post runs.
-                                            val bannedTarget = targetData!!
+                                            // than the confirm silently going through.
                                             scope.launch {
-                                                if (!bannedTarget.update()) {
-                                                    Core.app.post { playerData.err("command.tempBan.db.failed", bannedTarget.name) }
+                                                if (!other.update()) {
+                                                    Core.app.post { playerData.err("command.tempBan.db.failed", other.name) }
                                                 }
                                             }
                                             Events.fire(
                                                 CustomEvents.PlayerTempBanned(
-                                                    targetData!!.name,
+                                                    other.name,
                                                     p.plainName(),
                                                     Clock.System.now().plus(time.minutes).toString()
                                                 )
                                             )
-                                            val uuid = targetData!!.uuid
+                                            val uuid = other.uuid
                                             val label = Undo.label(uuid)
                                             // As in the server /tempban path: banPlayerID returns false when the
                                             // target was already banned and did nothing, so an undo entry that
                                             // reverts via Undo.unban must not be recorded here — it would fully
                                             // lift a ban that predates this menu action.
                                             val freshBan = Vars.netServer.admins.banPlayerID(uuid)
-                                            if (targetData!!.player.con() != null) {
-                                                targetData!!.player.kick(bundle["command.tempBan.banned", targetData!!.name, p.plainName(), targetData!!.banExpireDate.toString()])
+                                            if (other.player.con() != null) {
+                                                other.player.kick(bundle["command.tempBan.banned", other.name, p.plainName(), other.banExpireDate.toString()])
                                             }
                                             if (freshBan) {
                                                 Undo.record(playerData, "tempban", uuid, label) { Undo.unban(it, false) }
                                             } else {
                                                 playerData.send(
                                                     "command.tempBan.already.banned",
-                                                    targetData!!.name,
-                                                    targetData!!.banExpireDate.toString()
+                                                    other.name,
+                                                    other.banExpireDate.toString()
                                                 )
                                             }
                                         }
                                     } else if (s == 6) {
                                         // 영구 차단
                                         Confirm.ask(playerData, bundle["info.ban.title"], bundle["info.ban.confirm"] + lineBreak) { _ ->
-                                            val uuid = targetData!!.uuid
+                                            if (!mayAct(other)) return@ask playerData.err("command.permission.false")
+                                            val uuid = other.uuid
                                             val label = Undo.label(uuid)
                                             val ipBanned = Undo.ban(uuid)
                                             Undo.record(playerData, "ban", uuid, label) { Undo.unban(it, ipBanned) }
@@ -940,22 +950,21 @@ class Commands {
 
                         1 -> {
                             Confirm.ask(
-                                playerData, bundle["info.unban.title"], bundle["info.unban.confirm", targetData!!.name] + lineBreak
+                                playerData, bundle["info.unban.title"], bundle["info.unban.confirm", other.name] + lineBreak
                             ) { _ ->
-                                targetData!!.banExpireDate = null
-                                // Captured now: targetData is a mutable var a later /info call can repoint
-                                // before this coroutine's Core.app.post runs. The unban itself (below) does
-                                // not depend on this write succeeding; only its durability does.
-                                val unbannedTarget = targetData!!
+                                if (!mayAct(other)) return@ask playerData.err("command.permission.false")
+                                other.banExpireDate = null
+                                // The unban itself (below) does not depend on this write succeeding; only
+                                // its durability does.
                                 scope.launch {
-                                    if (!unbannedTarget.update()) {
-                                        Core.app.post { playerData.err("command.unban.db.failed", unbannedTarget.name) }
+                                    if (!other.update()) {
+                                        Core.app.post { playerData.err("command.unban.db.failed", other.name) }
                                     }
                                 }
-                                unbanPlayer(targetData)
-                                Events.fire(CustomEvents.PlayerUnbanned(targetData!!.name, currentTime()))
-                                playerData.send("log.player.unbanned", targetData!!.name, targetData!!.uuid)
-                                val uuid = targetData!!.uuid
+                                unbanPlayer(other)
+                                Events.fire(CustomEvents.PlayerUnbanned(other.name, currentTime()))
+                                playerData.send("log.player.unbanned", other.name, other.uuid)
+                                val uuid = other.uuid
                                 Undo.record(
                                     playerData, "unban", uuid, Undo.label(uuid), "command.undo.button.banAgain"
                                 ) { Undo.ban(it) }
@@ -963,10 +972,10 @@ class Commands {
                         }
 
                         2 -> {
-                            if (targetData != null && targetData!!.player.con() != null) {
-                                val uuid = targetData!!.uuid
+                            if (other.player.con() != null) {
+                                val uuid = other.uuid
                                 val label = Undo.label(uuid)
-                                targetData!!.player.kick(Packets.KickReason.kick)
+                                other.player.kick(Packets.KickReason.kick)
                                 Undo.record(
                                     playerData, "kick", uuid, label,
                                     alternativeKey = "command.undo.button.ban", alternative = { Undo.ban(it) }
@@ -1739,8 +1748,8 @@ class Commands {
         val ordered = if (kind == null) configClasses else configClasses.sortedByDescending { it.name == kind }
         for (configClass in ordered) {
             val value = when {
-                configClass == java.lang.Boolean::class.java -> raw.toBooleanStrictOrNull()
-                configClass == java.lang.Integer::class.java -> raw.toIntOrNull()
+                configClass == Boolean::class.javaObjectType -> raw.toBooleanStrictOrNull()
+                configClass == Int::class.javaObjectType -> raw.toIntOrNull()
                 configClass == String::class.java -> raw
                 mindustry.ctype.MappableContent::class.java.isAssignableFrom(configClass) ->
                     Vars.content.byName(raw)?.takeIf { configClass.isInstance(it) }
@@ -2030,15 +2039,26 @@ class Commands {
                         if (ip.isEmpty()) {
                             playerData.err("command.hub.address.invalid")
                         } else {
-                            pluginData.data.warpCount.add(WarpCount(name, Vars.world.tile(x, y).pos(), ip, port))
-                            playerData.send("command.hub.count", "$x:$y", arg[1])
+                            // No tile off the map.
+                            val tile = Vars.world.tile(x, y)
+                            if (tile == null) {
+                                playerData.err("command.hub.block.invalid")
+                            } else {
+                                pluginData.data.warpCount.add(WarpCount(name, tile.pos(), ip, port))
+                                playerData.send("command.hub.count", "$x:$y", arg[1])
+                            }
                         }
                     }
                 }
 
                 "total" -> {
-                    pluginData.data.warpTotal.add(WarpTotal(name, Vars.world.tile(x, y).pos(), 0, 1))
-                    playerData.send("command.hub.total", "$x:$y")
+                    val tile = Vars.world.tile(x, y)
+                    if (tile == null) {
+                        playerData.err("command.hub.block.invalid")
+                    } else {
+                        pluginData.data.warpTotal.add(WarpTotal(name, tile.pos(), 0, 1))
+                        playerData.send("command.hub.total", "$x:$y")
+                    }
                 }
 
                 "remove" -> {
@@ -2076,7 +2096,7 @@ class Commands {
                     playerData.err("command.setItem.no.core", team.name)
                     return
                 }
-                core.items[item] = if (core.storageCapacity < arg[1].toInt()) core.storageCapacity else arg[1].toInt()
+                core.items[item] = arg[1].toInt().coerceIn(0, core.storageCapacity)
             }
 
             val amount = arg[1].toIntOrNull()
@@ -2345,7 +2365,9 @@ class Commands {
                 val unit = Vars.content.units().find { unitType: UnitType -> unitType.name == name }
                 if (unit != null) {
                     if (parameter is Int) {
-                        if (!unit.hidden) {
+                        if (parameter > CommandsTuning.SPAWN_UNIT_LIMIT) {
+                            playerData.err("command.spawn.number")
+                        } else if (!unit.hidden) {
                             // useUnitCap only gates Units.canCreate, which factory blocks (Reconstructor,
                             // UnitAssembler, UnitFactory, UnitCargoLoader) consult before producing a unit.
                             // UnitType.spawn/create - what this command actually calls - never reads it, so
@@ -3702,6 +3724,8 @@ class Commands {
 
     private fun selectTeam(arg: String): Team {
         return when {
+            // A double space leaves an empty argument.
+            arg.isEmpty() -> Vars.state.rules.defaultTeam
             "derelict".first() == arg.first() -> Team.derelict
             "sharded".first() == arg.first() -> Team.sharded
             "crux".first() == arg.first() -> Team.crux

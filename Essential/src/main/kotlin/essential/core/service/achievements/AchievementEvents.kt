@@ -7,6 +7,7 @@ import essential.common.permission.Permission
 import essential.common.bundle.Bundle
 import essential.common.database.data.PlayerData
 import essential.common.database.data.getPlayerAchievements
+import essential.common.database.data.getPlayerData
 import essential.common.event.CustomEvents
 import essential.common.offlinePlayers
 import essential.common.players
@@ -373,15 +374,26 @@ fun gameover(event: GameOverEvent) {
     }
 
     for ((data, team) in pvpLeavers.values) {
-        if (event.winner != team) {
-            val leaveCount = data.status.getOrDefault("record.pvp.leave.lose", "0").toInt() + 1
-            data.status["record.pvp.leave.lose"] = leaveCount.toString()
-            if (Achievement.LeaveAndLosePvP.success(data)) {
-                Achievement.LeaveAndLosePvP.set(data)
+        if (event.winner == team || data.temporary) continue
+        // Their row was saved when they left and another server may have written it since, so the
+        // counter moves on a fresh read: saving the leave-time copy would put its status_data back.
+        scope.launch {
+            // Their leave save may still be on its way, and landing after the read it would undo this one.
+            data.update()
+            val row = getPlayerData(data.uuid) ?: return@launch
+            Core.app.post {
+                // Back on this server, the live copy is the one that gets saved from now on.
+                val target = findPlayerData(data.uuid) ?: row.also {
+                    it.player = data.player
+                    it.achievementStatus.addAll(data.achievementStatus)
+                }
+                val leaveCount = target.status.getOrDefault("record.pvp.leave.lose", "0").toInt() + 1
+                target.status["record.pvp.leave.lose"] = leaveCount.toString()
+                if (Achievement.LeaveAndLosePvP.success(target)) {
+                    Achievement.LeaveAndLosePvP.set(target)
+                }
+                scope.launch { target.update() }
             }
-            // Nothing else will save this player: their row was written when they left, before this
-            // counter moved, and the map entry below is the last reference to the object.
-            scope.launch { data.update() }
         }
     }
     pvpLeavers.clear()

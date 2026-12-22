@@ -3,6 +3,7 @@ package essential.core.service.chat
 import arc.Core
 import arc.files.Fi
 import arc.util.Log
+import arc.util.Strings
 import essential.common.bundle.Bundle
 import essential.common.database.data.PlayerData
 import essential.common.permission.Permission
@@ -80,7 +81,9 @@ fun isChatBlacklisted(message: String): Boolean {
     // There is no list to match against then, and throwing here would take the caller down with it.
     val file = blacklistFile()
     if (!file.exists()) return false
-    return compiledBlacklist(file).any { it(message) }
+    // Colour tags are invisible in chat, so "bad[red]word" reads as the blocked word.
+    val plain = Strings.stripColors(message)
+    return compiledBlacklist(file).any { it(message) || it(plain) }
 }
 
 /**

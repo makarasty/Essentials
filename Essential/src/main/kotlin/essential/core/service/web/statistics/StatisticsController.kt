@@ -11,10 +11,13 @@ import essential.common.playTime
 import essential.common.players
 import essential.common.systemTimezone
 import essential.common.util.size
+import essential.common.util.findPlayerData
+import essential.core.maskPasswords
 import essential.common.util.toHString
 import essential.core.isGlobalMute
 import essential.core.service.web.StatisticsTuning
 import essential.core.service.web.auth.UserSession
+import essential.core.service.web.refuseBodyOver
 import essential.common.onGameThread
 import io.ktor.http.*
 import io.ktor.server.application.*
@@ -26,6 +29,7 @@ import io.ktor.server.sessions.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.datetime.TransitionHandler
 import kotlinx.datetime.toInstant
 import kotlinx.serialization.Serializable
 import mindustry.Vars
@@ -33,6 +37,7 @@ import mindustry.game.EventType
 import mindustry.game.Team
 import mindustry.gen.Call
 import mindustry.gen.Groups
+import mindustry.gen.Player
 import java.lang.reflect.Method
 import java.util.*
 import kotlin.time.Clock
@@ -105,19 +110,28 @@ class StatisticsController {
         }
 
         Events.on(EventType.PlayerChatEvent::class.java) { event ->
-            val player = event.player
-            val message = event.message
+            recordGameChat(event.player, event.message)
+        }
+    }
 
-            // Add the chat message to the chat history
-            val chatMessage = ChatMessage(player.name(), message, isWeb = false)
-            synchronized(chatHistory) {
-                chatHistory.add(chatMessage)
-                if (chatHistory.size > StatisticsTuning.CHAT_HISTORY_LIMIT) {
-                    chatHistory.removeAt(0)
-                }
+    /** PlayerChatEvent fires before the chat filters, so what they refuse has to be refused here as well. */
+    internal fun recordGameChat(player: Player, message: String) {
+        if (message.startsWith("/") || isBlacklisted(message)) return
+        // "/login" typed on a Cyrillic layout starts with a dot and still carries the password.
+        if (maskPasswords(message) != message) return
+        val data = findPlayerData(player.uuid())
+        if (data != null && (data.chatMuted || (isGlobalMute && !Permission.check(data, "chat.admin")))) return
+
+        remember(ChatMessage(player.name(), message, isWeb = false))
+        Log.debug("Chat message added to history: ${player.name()}: $message")
+    }
+
+    private fun remember(chatMessage: ChatMessage) {
+        synchronized(chatHistory) {
+            chatHistory.add(chatMessage)
+            if (chatHistory.size > StatisticsTuning.CHAT_HISTORY_LIMIT) {
+                chatHistory.removeAt(0)
             }
-
-            Log.debug("Chat message added to history: ${player.name()}: $message")
         }
     }
 
@@ -126,7 +140,7 @@ class StatisticsController {
         Groups.player.each { player ->
             val playerData = players.find { it.uuid == player.uuid() }
             val playtimeStr = if (playerData != null) {
-                val joinInstant = playerData.lastLoginDate.toInstant(systemTimezone)
+                val joinInstant = playerData.lastLoginDate.toInstant(systemTimezone, TransitionHandler.USE_OFFSET_BEFORE)
                 val elapsedSeconds = (Clock.System.now().toEpochMilliseconds() - joinInstant.toEpochMilliseconds()) / 1000
                 elapsedSeconds.seconds.toHString()
             } else {
@@ -274,21 +288,13 @@ class StatisticsController {
         false
     }
 
-    private fun sanitizeMessage(message: String): String {
-        // Remove potentially dangerous characters and HTML tags. The ampersand goes first, or it
-        // re-escapes the entities the replacements below it introduce.
-        return message
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            // Mindustry's own markup, not HTML: an unescaped '[' lets a web message paint itself in the
-            // colours of a server line or of another player's name. '[[' is how the engine renders a
-            // literal one.
-            .replace("[", "[[")
-            .replace("\"", "&quot;")
-            .replace("'", "&#x27;")
-            .replace("/", "&#x2F;")
-    }
+    /**
+     * No HTML escaping: the game shows entities literally, and the web page escapes what it renders.
+     * '[' is Mindustry's own markup, which would let a web message pass for a server line or another
+     * player's name; '[[' renders as a literal one. A line break would forge a second chat line.
+     */
+    private fun sanitizeMessage(message: String): String =
+        message.replace(Regex("[\\r\\n]+"), " ").replace("[", "[[")
 
     suspend fun handleGetContribution(call: ApplicationCall) {
         if (!essential.core.Main.conf.module.contribution) {
@@ -320,7 +326,6 @@ class StatisticsController {
 
     suspend fun handleGetChat(call: ApplicationCall) {
         val messages = synchronized(chatHistory) { chatHistory.toList() }
-            .filter { !it.message.startsWith("/") }
             .sortedBy { it.time }
         call.respond(messages)
     }
@@ -328,6 +333,8 @@ class StatisticsController {
     suspend fun handlePostChat(call: ApplicationCall) {
         val session = call.sessions.get<UserSession>()
             ?: return call.respond(HttpStatusCode.Unauthorized)
+        // UTF-8 spends at most four bytes on a character
+        if (call.refuseBodyOver(StatisticsTuning.WEB_CHAT_MAX_LENGTH * 4L)) return
         val message = call.receiveText()
 
         // Validate chat message
@@ -357,16 +364,19 @@ class StatisticsController {
 
         // Broadcast before recording: a send that failed must not show up in the web history as if
         // it had gone out.
-        onGameThread { Call.sendMessage("[cyan]<WEB>[white] ${data.name}: $sanitizedMessage") }
-
-        // Add to chat history
-        val chatMessage = ChatMessage(data.name, sanitizedMessage, isWeb = true)
-        synchronized(chatHistory) {
-            chatHistory.add(chatMessage)
-            if (chatHistory.size > StatisticsTuning.CHAT_HISTORY_LIMIT) {
-                chatHistory.removeAt(0)
+        // A ban does not end a web session. Asked here, in the one trip to the game thread, so that the
+        // refusals above do not wait for a server frame.
+        val banned = onGameThread {
+            Vars.netServer.admins.isIDBanned(data.uuid).also {
+                if (!it) Call.sendMessage("[cyan]<WEB>[white] ${data.name}: $sanitizedMessage")
             }
         }
+        if (banned) {
+            return call.respond(HttpStatusCode.Forbidden, "You are banned")
+        }
+
+        // Add to chat history
+        remember(ChatMessage(data.name, sanitizedMessage, isWeb = true))
 
         call.respond(HttpStatusCode.OK)
     }

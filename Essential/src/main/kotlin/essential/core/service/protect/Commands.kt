@@ -11,7 +11,9 @@ import essential.common.event.CustomEvents.PlayerDiscordRequested
 import essential.common.event.CustomEvents.PlayerReported
 import essential.common.log.LogType
 import essential.common.log.writeLog
+import essential.common.permission.Permission
 import essential.common.util.PlayerLookup
+import essential.core.CommandsTuning
 import essential.core.ui.askTextFor
 import essential.core.ui.pickPlayerFor
 import essential.common.util.currentTime
@@ -34,12 +36,32 @@ import org.mindrot.jbcrypt.BCrypt
 class Commands {
     companion object {
         private const val PLAYER_NOT_FOUND = "player.not.found"
+        private const val LOGIN_ATTEMPTS = 5
+        private const val LOGIN_WINDOW_MS = 60_000L
+
+        /** Recent /login times by IP, not by uuid: a client picks its uuid. Game thread only. */
+        internal val loginAttempts = HashMap<String, ArrayDeque<Long>>()
+
+        private fun takeLoginAttempt(address: String): Boolean {
+            val expired = System.currentTimeMillis() - LOGIN_WINDOW_MS
+            loginAttempts.values.removeAll { it.last() <= expired }
+            val recent = loginAttempts.getOrPut(address) { ArrayDeque() }
+            recent.removeAll { it <= expired }
+            if (recent.size >= LOGIN_ATTEMPTS) return false
+            recent.add(System.currentTimeMillis())
+            return true
+        }
     }
     @ClientCommand(name = "login", parameter = "<id> <password>", description = "Log-in to account.")
     fun login(playerData: PlayerData, arg: Array<out String>) {
         val bundle = playerData.bundle
         val player = playerData.player
         val currentUuid = player.uuid()
+
+        if (!takeLoginAttempt(player.con().address)) {
+            playerData.err("command.cooldown")
+            return
+        }
 
         scope.launch {
             val target = suspendTransaction {
@@ -77,6 +99,14 @@ class Commands {
 
                 if (target.isConnected) {
                     player.sendMessage(bundle["command.login.already"])
+                    return@post
+                }
+
+                // Confirming deletes this device's row, and naming a privileged row takes only its uuid.
+                if (existingDeviceAccount != null && existingDeviceAccount.id != target.id &&
+                    Permission.privileged(currentUuid, existingDeviceAccount.permission)
+                ) {
+                    playerData.err("command.permission.false")
                     return@post
                 }
 
@@ -123,6 +153,8 @@ class Commands {
                 player.sendMessage(bundle["command.reg.usage"])
             } else if (arg[1] != arg[2]) {
                 player.sendMessage(bundle["command.reg.incorrect"])
+            } else if (arg[0].length > CommandsTuning.ACCOUNT_ID_MAX_LENGTH) {
+                playerData.err("command.reg.failed")
             } else {
                 val currentUuid = player.uuid()
                 scope.launch {
@@ -137,6 +169,12 @@ class Commands {
                     }
 
                     val existing = getPlayerData(currentUuid)
+                    // Registering over an account would replace its password and reset its group to "user",
+                    // lifting a punishment or demoting an admin; all it takes is the uuid.
+                    if (existing != null && (existing.accountPW != null || Permission.privileged(currentUuid, existing.permission))) {
+                        Core.app.post { player.sendMessage(bundle["command.reg.exists"]) }
+                        return@launch
+                    }
                     val data = if (existing != null) {
                         val hash = BCrypt.hashpw(arg[1], BCrypt.gensalt())
                         if (!updateAccountCredentials(existing.id, arg[0], hash)) {

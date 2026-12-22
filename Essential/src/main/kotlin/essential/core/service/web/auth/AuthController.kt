@@ -1,8 +1,12 @@
 package essential.core.service.web.auth
 
 import arc.util.Log
+import essential.common.database.data.PlayerData
 import essential.common.database.data.getPlayerDataByAccountID
+import essential.common.onGameThread
+import essential.core.service.web.WebServerTuning
 import essential.core.service.web.WebService.Companion.conf
+import essential.core.service.web.refuseBodyOver
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.request.*
@@ -10,13 +14,16 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import kotlinx.serialization.Serializable
+import mindustry.Vars
 import org.mindrot.jbcrypt.BCrypt
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
+/** [stamp] ties the session to the password it was opened with; a cookie from before the field has none. */
 @Serializable
-data class UserSession(val id: String, val accountID: String, val username: String, val issuedAt: Long = 0L)
+data class UserSession(val id: String, val accountID: String, val username: String, val issuedAt: Long = 0L, val stamp: String = "")
 
 /** [username] is the wire name for what the login form now collects: the account ID, not the player name. */
 @Serializable
@@ -64,7 +71,54 @@ internal fun UserSession.isCurrent(): Boolean =
         System.currentTimeMillis() - issuedAt < conf.sessionDuration * 1000 &&
         !SessionRevocations.isRevoked(this)
 
+private fun passwordStamp(passwordHash: String): String =
+    MessageDigest.getInstance("SHA-256").digest(passwordHash.toByteArray())
+        .take(8).joinToString("") { "%02x".format(it) }
+
+/** The account this session still speaks for, or null when it no longer authenticates. */
+internal suspend fun UserSession.account(): PlayerData? {
+    if (!isCurrent()) return null
+    val data = getPlayerDataByAccountID(accountID) ?: return null
+    val hash = data.accountPW ?: return null
+    return data.takeIf { it.id.toString() == id && passwordStamp(hash) == stamp }
+}
+
+/** A ban does not end a web session, so whatever reaches other players asks again. */
+internal suspend fun isBanned(data: PlayerData?): Boolean =
+    data == null || onGameThread { Vars.netServer.admins.isIDBanned(data.uuid) }
+
+/**
+ * Counts failed logins per caller and account ID. Not per address alone: behind a reverse proxy every player
+ * shares one, and a single guesser would lock all of them out.
+ */
+internal class LoginThrottle {
+    private class Window(val since: Long, var count: Int = 0)
+
+    // never re-inserted, so iteration order is age order
+    private val windows = LinkedHashMap<String, Window>()
+
+    /** Counts the try as failed until [succeeded] takes it back, so parallel guesses cannot overrun the limit. */
+    @Synchronized
+    fun tryAcquire(key: String, now: Long = System.currentTimeMillis()): Boolean {
+        val oldest = windows.values.iterator()
+        while (oldest.hasNext() && now - oldest.next().since >= WebServerTuning.LOGIN_FAILURE_WINDOW_MS) oldest.remove()
+
+        if (key !in windows && windows.size >= WebServerTuning.LOGIN_TRACKED_LIMIT) windows.remove(windows.keys.first())
+        val window = windows.getOrPut(key) { Window(now) }
+        if (window.count >= WebServerTuning.LOGIN_FAILURE_LIMIT) return false
+        window.count++
+        return true
+    }
+
+    @Synchronized
+    fun succeeded(key: String) {
+        windows.remove(key)
+    }
+}
+
 class AuthController {
+    private val throttle = LoginThrottle()
+
     private companion object {
         /**
          * Every failed login pays the same BCrypt cost as a successful one. Without this the absence of
@@ -84,10 +138,18 @@ class AuthController {
     }
 
     suspend fun handleLogin(call: ApplicationCall, request: LoginRequest) {
+        // cut so that the map stays small whatever is submitted
+        val throttleKey = "${call.request.local.remoteAddress} ${request.username.trim().lowercase().take(128)}"
+        // before the lookup, so an unknown name is counted and answered like a known one
+        if (!throttle.tryAcquire(throttleKey)) return call.respond(HttpStatusCode.TooManyRequests)
+
         try {
             val playerData = getPlayerDataByAccountID(request.username)
             val storedHash = playerData?.accountPW
             val accountID = playerData?.accountID
+            // MySQL and MariaDB match accent variants of a name to one account: the account itself is counted too.
+            val accountKey = accountID?.let { "${call.request.local.remoteAddress} ${it.lowercase()}" }?.takeIf { it != throttleKey }
+            if (accountKey != null && !throttle.tryAcquire(accountKey)) return call.respond(HttpStatusCode.TooManyRequests)
 
             // One status and one body for every way authentication can fail, and the hash check runs
             // whether or not there is a hash to check. A caller who has not proved who they are learns
@@ -107,6 +169,8 @@ class AuthController {
                 call.respond(HttpStatusCode.Unauthorized, AUTH_FAILED)
                 return
             }
+            throttle.succeeded(throttleKey)
+            if (accountKey != null) throttle.succeeded(accountKey)
 
             // The guard this replaces compared the stored account ID against the password the caller had
             // just submitted, and did so before any authentication, which answered "is this string the
@@ -131,7 +195,9 @@ class AuthController {
             }
 
             // Create session
-            val session = UserSession(playerData.id.toString(), accountID, playerData.name, System.currentTimeMillis())
+            val session = UserSession(
+                playerData.id.toString(), accountID, playerData.name, System.currentTimeMillis(), passwordStamp(storedHash)
+            )
             call.sessions.set(session)
 
             call.respond(HttpStatusCode.OK, mapOf("username" to playerData.name))
@@ -145,6 +211,7 @@ class AuthController {
 fun Route.authRoutes(controller: AuthController) {
     route("/api/auth") {
         post("/login") {
+            if (call.refuseBodyOver(WebServerTuning.LOGIN_BODY_LIMIT)) return@post
             val loginRequest = call.receive<LoginRequest>()
             controller.handleLogin(call, loginRequest)
         }
@@ -160,7 +227,7 @@ fun Route.authRoutes(controller: AuthController) {
             // These routes sit outside authenticate("auth-session"), so this is the one place the session
             // gate has to be applied by hand. Without it a revoked or expired cookie still reported a
             // logged-in user and the page painted itself accordingly.
-            val session = call.sessions.get<UserSession>()?.takeIf { it.isCurrent() }
+            val session = call.sessions.get<UserSession>()?.takeIf { it.account() != null }
             if (session != null) {
                 call.respond(mapOf("username" to session.username))
             } else {

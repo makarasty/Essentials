@@ -226,8 +226,8 @@ object ChatTranslator {
 
     private fun backends(c: TranslateConfig) = buildList<Pair<String, (List<Ask>, MutableMap<Ask, Translation>) -> Unit>> {
         if (c.google) add("google" to ::google)
-        if (c.groqKey.isNotBlank()) c.groqModels.forEach { m -> add("groq $m" to { a, f -> groq(m, c.groqKey, a, f) }) }
-        if (c.geminiKey.isNotBlank()) c.geminiModels.forEach { m -> add("gemini $m" to { a, f -> gemini(m, c.geminiKey, a, f) }) }
+        if (c.groqKey.isNotBlank()) c.groqModels.forEach { m -> add("groq $m" to { a, f -> groq(m, c.groqKey.trim(), a, f) }) }
+        if (c.geminiKey.isNotBlank()) c.geminiModels.forEach { m -> add("gemini $m" to { a, f -> gemini(m, c.geminiKey.trim(), a, f) }) }
     }
 
     // The Chrome extension's endpoint: no key, several texts per request, and a detected language for each

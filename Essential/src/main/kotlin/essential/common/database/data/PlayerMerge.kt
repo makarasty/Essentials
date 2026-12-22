@@ -31,6 +31,7 @@ import kotlin.time.ExperimentalTime
  * - last_login_date, last_logout_date: newest of the two (null-safe for logout)
  * - last_played_world_name/mode: use source (new) values
  * - ban_expire_date: latest of the two; isBanned adjusted to whether ban not expired
+ * - chat_muted, strict_mode: set if set on either
  * - status_data: achievement counters summed, see [mergeRecordCounters]
  * - player_achievements: the source's rows move to the target, earliest completed_at wins. Run this
  *   with both accounts offline: an award landing on the target between the read and the move
@@ -145,6 +146,9 @@ suspend fun mergePlayerAccounts(fromUuid: String, toUuid: String): String = susp
         it[accountID] = to.accountID // unchanged per rule
         it[accountPW] = to.accountPW // unchanged per rule
         it[discordID] = to.discordID // unchanged per rule
+        // Either account's restriction stays, or merging into a fresh account would lift it.
+        it[chatMuted] = to.chatMuted || from.chatMuted
+        it[strictMode] = to.strictMode || from.strictMode
         it[lastLoginDate] = mergedLastLogin
         it[lastLogoutDate] = mergedLastLogout
         it[lastPlayedWorldName] = from.lastPlayedWorldName // from source

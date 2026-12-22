@@ -41,6 +41,34 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.time.Clock
 
+// /login, /reg and /changepw with or without the e prefix, also as typed on a Cyrillic layout, which
+// layoutFix runs as the command although the log shows it as typed.
+private val PASSWORD_COMMAND = Regex(
+    "(?:/[eу]?(?:[lд][oщ][gп][iш][nт]|[rк][eу][gп]|[cс][hр][aф][nт][gп][eу][pз][wц])" +
+        // The slash key types a dot on that layout. Cyrillic only, so "user.login failed" stays readable.
+        "|\\.у?(?:дщпшт|куп|срфтпузц))(?=\\s+\\S)",
+    RegexOption.IGNORE_CASE
+)
+
+/** The color reset and ">" that close a command log line. */
+private val LOG_LINE_END = Regex("(?:\u001B\\[[0-9;]*m)*>$")
+
+/** [line] with everything after a password command replaced. */
+internal fun maskPasswords(line: String): String {
+    if ('/' !in line && '.' !in line) return line
+    val command = PASSWORD_COMMAND.find(line) ?: return line
+    return line.substring(0, command.range.last + 1) + " ***" + LOG_LINE_END.find(line)?.value.orEmpty()
+}
+
+private class PasswordMaskingLog(private val next: Log.LogHandler) : Log.LogHandler {
+    override fun log(level: Log.LogLevel, text: String) = next.log(level, maskPasswords(text))
+}
+
+/** Vanilla and runAsPlayer log every command line, arguments included. */
+internal fun maskPasswordsInLog() {
+    if (Log.logger !is PasswordMaskingLog) Log.logger = PasswordMaskingLog(Log.logger)
+}
+
 class Main : Plugin() {
     companion object {
         const val CONFIG_PATH = "config/config.yaml"
@@ -168,6 +196,8 @@ class Main : Plugin() {
     }
 
     override fun init() = runBlocking {
+        maskPasswordsInLog()
+
         // 플러그인 언어 설정 및 태그 추가
         bundle.prefix = "[Essential]"
 

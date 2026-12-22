@@ -4,12 +4,16 @@ import arc.Core
 import arc.files.Fi
 import arc.util.Log
 import essential.common.database.data.getMapRatings
+import essential.common.database.data.getPlayerDataByAccountID
 import essential.common.log.LogType
 import essential.common.log.writeLog
 import essential.common.rootPath
 import essential.core.service.web.MapRenderTuning
+import essential.core.service.web.WebServerTuning
+import essential.core.service.web.refuseBodyOver
 import essential.core.service.web.WebService.Companion.conf
 import essential.core.service.web.auth.UserSession
+import essential.core.service.web.auth.isBanned
 import essential.common.onGameThread
 import io.ktor.http.*
 import io.ktor.http.content.*
@@ -21,9 +25,9 @@ import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,18 +36,51 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mindustry.Vars
 import mindustry.io.MapIO
+import mindustry.io.SaveIO
+import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 import java.net.URLEncoder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.InflaterInputStream
 import kotlin.time.Duration.Companion.seconds
+
+/** Far above any map of the largest editor size; a few kilobytes of zeros can inflate to gigabytes. */
+private const val MAX_INFLATED_MAP_BYTES = 64L * 1024 * 1024
+
+/** Whether the zlib stream in [bytes] unpacks to more than [limit] bytes, found without keeping any of it. */
+internal fun inflatesPast(bytes: ByteArray, limit: Long = MAX_INFLATED_MAP_BYTES): Boolean =
+    InflaterInputStream(bytes.inputStream()).use { input ->
+        val scratch = ByteArray(DEFAULT_BUFFER_SIZE)
+        var total = 0L
+        while (total <= limit) {
+            val read = input.read(scratch)
+            if (read == -1) break
+            total += read
+        }
+        total > limit
+    }
+
+/**
+ * Width and height the game will allocate when it loads the save in [bytes]. They sit in the map region; the
+ * width and height tags [MapIO.createMap] reports are free text the uploader can set to anything.
+ */
+internal fun mapSize(bytes: ByteArray): Pair<Int, Int> =
+    DataInputStream(InflaterInputStream(bytes.inputStream()).buffered()).use { input ->
+        input.skipNBytes(SaveIO.header.size.toLong())
+        val version = input.readInt()
+        // Regions are length-prefixed: meta and content, plus data patches since save version 11.
+        repeat(if (version >= 11) 3 else 2) { input.skipNBytes(input.readInt().toLong()) }
+        input.readInt()
+        input.readUnsignedShort() to input.readUnsignedShort()
+    }
 
 @Serializable
 data class MapInfo(
@@ -92,7 +129,8 @@ class MapController {
     private class MapHashCacheEntry(val lastModified: Long, val size: Long, val hash: String)
 
     private val activeTasks = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
-    private val fetchChannel = Channel<FetchTask>(MapRenderTuning.MAX_QUEUED_FETCHES)
+    // A task the worker never gets to, one a cancellation catches between send and receive included, is answered null
+    private val fetchChannel = Channel<FetchTask>(MapRenderTuning.MAX_QUEUED_FETCHES, onUndeliveredElement = ::finishTask)
     private val fetchSemaphore = Semaphore(MapRenderTuning.CONCURRENT_FETCHES)
     private val mapHashCache = ConcurrentHashMap<String, MapHashCacheEntry>()
     private val directRenderEndpoints = ConcurrentHashMap.newKeySet<String>()
@@ -128,9 +166,10 @@ class MapController {
             }
         }
 
+        // on completion, not inside the worker: also when the scope is cancelled before the worker ever ran
         scope.launch {
             processFetchQueue()
-        }
+        }.invokeOnCompletion { fetchChannel.cancel() }
         scope.launch {
             delay(MapRenderTuning.CACHE_WARMUP_DELAY_MS)
             warmupMapImageCache()
@@ -168,6 +207,17 @@ class MapController {
     }
 
     suspend fun handleMapUpload(call: ApplicationCall) {
+        // The uploader's account decides who may delete this map later, so it has to be a real caller
+        // rather than a placeholder standing in for the absence of one.
+        val session = call.sessions.get<UserSession>()
+            ?: return call.respond(HttpStatusCode.Unauthorized, "Unauthorized")
+        if (isBanned(getPlayerDataByAccountID(session.accountID))) {
+            return call.respond(HttpStatusCode.Forbidden, "You are banned")
+        }
+
+        // the whole request: the per-file limit below bounds neither extra parts nor form fields
+        if (call.refuseBodyOver(conf.maxFileSize + WebServerTuning.UPLOAD_FRAMING_LIMIT)) return
+
         val multipart = call.receiveMultipart()
         var fileName = ""
         var fileBytes: ByteArray? = null
@@ -186,7 +236,7 @@ class MapController {
                 }
                 else -> {}
             }
-            part.dispose()
+            part.release()
         }
 
         if (fileTooLarge) {
@@ -214,9 +264,13 @@ class MapController {
 
         // Validate map file without affecting the current game state
         try {
+            // before the game parses it: the parser allocates whatever the stream unpacks to
+            require(!inflatesPast(bytes)) { "Map unpacks to more than $MAX_INFLATED_MAP_BYTES bytes" }
             val parsedMap = MapIO.createMap(Fi(tempFile.absolutePath), true)
-            if (parsedMap.width <= 0 || parsedMap.height <= 0) {
-                throw IllegalArgumentException("Invalid map dimensions: ${parsedMap.width}x${parsedMap.height}")
+            val (width, height) = mapSize(bytes)
+            val sides = 1..WebServerTuning.MAX_MAP_SIDE
+            if (listOf(parsedMap.width, parsedMap.height, width, height).any { it !in sides }) {
+                throw IllegalArgumentException("Invalid map dimensions: ${parsedMap.width}x${parsedMap.height}, really ${width}x$height")
             }
 
             // Save the file
@@ -228,14 +282,6 @@ class MapController {
                 return
             }
 
-            // The uploader's account decides who may delete this map later, so it has to be a real caller
-            // rather than a placeholder standing in for the absence of one.
-            val session = call.sessions.get<UserSession>()
-            if (session == null) {
-                tempFile.delete()
-                call.respond(HttpStatusCode.Unauthorized, "Unauthorized")
-                return
-            }
             val mapName = parsedMap.name()
 
             // Ownership is recorded under the map's own name while the file is stored under the uploaded
@@ -312,6 +358,10 @@ class MapController {
         val session = call.sessions.get<UserSession>()
         if (session == null) {
             call.respond(HttpStatusCode.Unauthorized, "Unauthorized")
+            return
+        }
+        if (isBanned(getPlayerDataByAccountID(session.accountID))) {
+            call.respond(HttpStatusCode.Forbidden, "You are banned")
             return
         }
 
@@ -515,70 +565,77 @@ class MapController {
                 }
             }
             Log.info("Warmup: queued $queued missing map image(s) for rendering")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.err("Warmup: failed to pre-generate missing map images", e)
         }
     }
 
     private suspend fun processFetchQueue() = coroutineScope {
-        val pending = mutableListOf<Deferred<Boolean>>()
         var submitted = 0
         for (task in fetchChannel) {
+            // Taken before the next receive, so waiting tasks and their map bytes stay in the bounded channel
+            try {
+                fetchSemaphore.acquire()
+            } catch (e: CancellationException) {
+                finishTask(task)
+                throw e
+            }
             submitted++
             Log.debug("Fetch queue: submitted task #$submitted for map '${task.mapName}' (width: ${task.width})")
-            val deferred = async(Dispatchers.IO) {
-                fetchSemaphore.withPermit {
-                    try {
-                        Log.debug("Processing map image fetch request for map: ${task.mapName} (file: ${task.fileName}, width: ${task.width})")
-                        val result = fetchMapImageWithRetry(task.msavBytes, task.fileName, task.mapName, task.width)
-                        val suffix = if (task.width != null && task.width > 0) "_w${task.width}" else ""
-                        if (result != null) {
-                            val cacheFile = File(webCacheDir, "${task.hash}$suffix.avif")
-                            val tmp = File(webCacheDir, "${task.hash}$suffix.avif.tmp")
-                            tmp.writeBytes(result)
-                            Files.move(tmp.toPath(), cacheFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                        }
-                        task.deferred.complete(result)
-                    } catch (e: Exception) {
-                        Log.err("Error processing fetch task for map '${task.mapName}'", e)
-                        task.deferred.complete(null)
-                    } finally {
-                        val taskKey = if (task.width != null && task.width > 0) "${task.hash}_w${task.width}" else task.hash
-                        activeTasks.remove(taskKey)
-                    }
-                }
+            // invokeOnCompletion, not finally: a job cancelled before it starts never runs its body
+            launch(Dispatchers.IO) { render(task) }.invokeOnCompletion {
+                finishTask(task)
+                fetchSemaphore.release()
             }
-            pending.add(deferred)
         }
-        pending.awaitAll()
     }
 
-    private suspend fun queueFetchMapImage(hash: String, msavBytes: ByteArray, fileName: String, mapName: String, width: Int? = null): ByteArray? {
-        val suffix = if (width != null && width > 0) "_w$width" else ""
-        val cacheFile = File(webCacheDir, "$hash$suffix.avif")
+    private suspend fun render(task: FetchTask) {
+        try {
+            Log.debug("Processing map image fetch request for map: ${task.mapName} (file: ${task.fileName}, width: ${task.width})")
+            val result = fetchMapImageWithRetry(task.msavBytes, task.fileName, task.mapName, task.width)
+            if (result != null) {
+                val key = renderKey(task.hash, task.width)
+                val cacheFile = File(webCacheDir, "$key.avif")
+                val tmp = File(webCacheDir, "$key.avif.tmp")
+                tmp.writeBytes(result)
+                Files.move(tmp.toPath(), cacheFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            task.deferred.complete(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.err("Error processing fetch task for map '${task.mapName}'", e)
+        }
+    }
+
+    /** Answers null to whoever still waits for [task] and lets the same image be asked for again. */
+    private fun finishTask(task: FetchTask) {
+        activeTasks.remove(renderKey(task.hash, task.width), task.deferred)
+        task.deferred.complete(null)
+    }
+
+    private fun renderKey(hash: String, width: Int?): String =
+        if (width != null && width > 0) "${hash}_w$width" else hash
+
+    /** Null when the image could not be rendered, or the queue is full. */
+    internal suspend fun queueFetchMapImage(hash: String, msavBytes: ByteArray, fileName: String, mapName: String, width: Int? = null): ByteArray? {
+        val taskKey = renderKey(hash, width)
+        val cacheFile = File(webCacheDir, "$taskKey.avif")
         if (cacheFile.exists()) {
             return withContext(Dispatchers.IO) {
                 cacheFile.readBytes()
             }
         }
 
-        val taskKey = if (width != null && width > 0) "${hash}_w$width" else hash
+        val deferred = CompletableDeferred<ByteArray?>()
+        val running = activeTasks.putIfAbsent(taskKey, deferred)
+        if (running != null) return running.await()
 
-        val deferred = activeTasks.compute(taskKey) { _, existing ->
-            if (existing != null) {
-                existing
-            } else {
-                val newDeferred = CompletableDeferred<ByteArray?>()
-                val task = FetchTask(hash, msavBytes, fileName, mapName, width, newDeferred)
-                val sendResult = fetchChannel.trySend(task)
-                if (sendResult.isFailure) {
-                    newDeferred.complete(null)
-                    activeTasks.remove(taskKey)
-                }
-                newDeferred
-            }
-        }!!
-
+        val task = FetchTask(hash, msavBytes, fileName, mapName, width, deferred)
+        if (fetchChannel.trySend(task).isFailure) finishTask(task)
         return deferred.await()
     }
 
@@ -598,6 +655,8 @@ class MapController {
                     return result
                 }
                 Log.warn("Map render request returned null for map '$mapName' (width: $width, attempt $attempts/$maxAttempts)")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.err("Exception while rendering map '$mapName' (width: $width): ${e.message} (attempt $attempts/$maxAttempts)")
             }
@@ -668,7 +727,7 @@ class MapController {
 
     private fun submitRenderJob(baseUrl: String, msavBytes: ByteArray, fileName: String, mapName: String, width: Int? = null): RenderJobSubmission {
         val boundary = "----EssentialBoundary${System.nanoTime()}"
-        val url = if (width != null && width > 0) URL("$baseUrl/jobs?width=$width") else URL("$baseUrl/jobs")
+        val url = URI.create(if (width != null && width > 0) "$baseUrl/jobs?width=$width" else "$baseUrl/jobs").toURL()
         val conn = url.openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -721,7 +780,7 @@ class MapController {
 
     private fun fetchMapImageDirect(baseUrl: String, msavBytes: ByteArray, fileName: String): ByteArray? {
         val boundary = "----EssentialBoundary${System.nanoTime()}"
-        val conn = URL(baseUrl).openConnection() as HttpURLConnection
+        val conn = URI.create(baseUrl).toURL().openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
             conn.doOutput = true
@@ -765,7 +824,7 @@ class MapController {
     }
 
     private fun pollJobStatus(baseUrl: String, jobId: String): String? {
-        val url = URL("$baseUrl/jobs/$jobId")
+        val url = URI.create("$baseUrl/jobs/$jobId").toURL()
         val conn = url.openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "GET"
@@ -788,7 +847,7 @@ class MapController {
     }
 
     private fun fetchJobResult(baseUrl: String, jobId: String): ByteArray? {
-        val url = URL("$baseUrl/jobs/$jobId/result")
+        val url = URI.create("$baseUrl/jobs/$jobId/result").toURL()
         val conn = url.openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "GET"

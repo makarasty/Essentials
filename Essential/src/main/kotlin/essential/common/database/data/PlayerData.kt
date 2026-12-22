@@ -10,6 +10,7 @@ import essential.common.database.table.PlayerTable
 import essential.common.database.thisServerId
 import essential.common.playerNumber
 import essential.common.systemTimezone
+import essential.core.Commands
 import essential.core.Main
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.Job
@@ -23,11 +24,14 @@ import kotlinx.datetime.toLocalDateTime
 import ksp.table.GenerateCode
 import mindustry.gen.Player
 import mindustry.gen.Playerc
+import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.VarCharColumnType
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.lowerCase
+import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.core.stringParam
 import org.jetbrains.exposed.v1.r2dbc.*
 import org.jetbrains.exposed.v1.r2dbc.transactions.suspendTransaction
@@ -87,6 +91,9 @@ internal fun isRunningTotalRecordKey(key: String): Boolean =
             !key.endsWith(".time") &&
             !key.endsWith(".current") &&
             !key.endsWith(".duration")
+
+/** Cut to the width of [column]: the database refuses a longer value, and would refuse it on every later save. */
+internal fun String.fitTo(column: Column<*>): String = take((column.columnType as VarCharColumnType).colLength)
 
 internal fun parseLocaleOrDefault(rawLocale: String): String? {
     val normalized = rawLocale.replace('_', '-')
@@ -197,6 +204,11 @@ data class PlayerData(
             Log.warn("Player data of $name ($uuid) is temporary, the changes are kept in memory only.")
             return false
         }
+        // A map, game mode, client locale or typed colour can be any length.
+        lastPlayedWorldName = lastPlayedWorldName?.fitTo(PlayerTable.lastPlayedWorldName)
+        lastPlayedWorldMode = lastPlayedWorldMode?.fitTo(PlayerTable.lastPlayedWorldMode)
+        languageTag = languageTag.fitTo(PlayerTable.languageTag)
+        effectColor = effectColor?.fitTo(PlayerTable.effectColor)
         statusData = statusJson.encodeToString(status.filterKeys { it.startsWith(RECORD_PREFIX) })
         val base = dbSnapshot
         if (base?.isConnected == true && !isConnected) {
@@ -220,6 +232,26 @@ data class PlayerData(
             connectedServer = if (isConnected) thisServerId else null
         }
         return updateRow()
+    }
+
+    /**
+     * Saves a player who has left and adds [gain] EXP to their row. A delta rather than a value,
+     * because another server may have moved the row since they left.
+     */
+    suspend fun addExpAfterLeave(gain: Int) {
+        if (temporary) return
+        update()
+        if (gain == 0) return
+        suspendTransaction {
+            PlayerTable.update({ PlayerTable.uuid eq uuid }) { it[PlayerTable.exp] = PlayerTable.exp + gain }
+            val total = PlayerTable.select(PlayerTable.exp)
+                .where { PlayerTable.uuid eq uuid }
+                .map { it[PlayerTable.exp] }
+                .firstOrNull()
+            if (total != null) {
+                PlayerTable.update({ PlayerTable.uuid eq uuid }) { it[PlayerTable.level] = Commands.Exp.calculateLevel(total) }
+            }
+        }
     }
 
     /** The last [claimConnection] write; [update]'s release waits for it, so a late claim cannot undo a leave. */
@@ -375,7 +407,7 @@ suspend fun createPlayerData(player: Playerc): PlayerData {
             PlayerTable.insert {
                 it[PlayerTable.name] = player.name()
                 it[PlayerTable.uuid] = player.uuid()
-                it[PlayerTable.languageTag] = locale ?: "en"
+                it[PlayerTable.languageTag] = (locale ?: "en").fitTo(PlayerTable.languageTag)
             }
         }
     }.exceptionOrNull()

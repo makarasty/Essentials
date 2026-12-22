@@ -1,13 +1,12 @@
 package essential.core.service.web
 
 import arc.util.Log
-import essential.common.database.data.getPlayerDataByAccountID
 import essential.core.service.web.WebService.Companion.bundle
 import essential.core.service.web.WebService.Companion.conf
 import essential.core.service.web.auth.AuthController
 import essential.core.service.web.auth.UserSession
+import essential.core.service.web.auth.account
 import essential.core.service.web.auth.authRoutes
-import essential.core.service.web.auth.isCurrent
 import essential.core.service.web.maps.MapController
 import essential.core.service.web.maps.mapRoutes
 import essential.core.service.web.statistics.StatisticsController
@@ -21,6 +20,7 @@ import io.ktor.server.http.content.*
 import io.ktor.server.netty.*
 import io.ktor.server.plugins.contentnegotiation.*
 import io.ktor.server.plugins.ratelimit.*
+import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
@@ -30,6 +30,24 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.minutes
+
+/** Answers, and returns true, when a body must not be received: its size is unknown or over [limit] bytes. */
+internal suspend fun ApplicationCall.refuseBodyOver(limit: Long): Boolean {
+    // Netty keeps a Content-Length beside "Transfer-Encoding: chunked" on an HTTP/1.0 request, and the length
+    // it announces then bounds nothing
+    val length = request.contentLength().takeIf { request.headers[HttpHeaders.TransferEncoding] == null }
+    if (length != null && length <= limit) return false
+    respond(if (length == null) HttpStatusCode.LengthRequired else HttpStatusCode.PayloadTooLarge)
+    return true
+}
+
+private val SecurityHeaders = createApplicationPlugin("SecurityHeaders") {
+    onCall { call ->
+        call.response.header("X-Frame-Options", "DENY")
+        call.response.header("X-Content-Type-Options", "nosniff")
+        call.response.header("Referrer-Policy", "same-origin")
+    }
+}
 
 class WebServer {
     lateinit var server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>
@@ -57,6 +75,7 @@ class WebServer {
             statisticsController.init(this)
 
             // Install necessary plugins
+            install(SecurityHeaders)
             install(ContentNegotiation) {
                 json(Json {
                     prettyPrint = true
@@ -70,6 +89,8 @@ class WebServer {
                     cookie.maxAgeInSeconds = conf.sessionDuration
                     cookie.secure = conf.secureCookie
                     cookie.httpOnly = true
+                    // another site's form or script must not act with a visitor's session
+                    cookie.extensions["SameSite"] = "lax"
 
                     transform(
                         SessionTransportTransformerEncrypt(
@@ -83,10 +104,7 @@ class WebServer {
             install(Authentication) {
                 session<UserSession>("auth-session") {
                     validate { session ->
-                        session.takeIf { it.isCurrent() }
-                            ?.let { getPlayerDataByAccountID(session.accountID) }
-                            ?.takeIf { it.id.toString() == session.id }
-                            ?.let { session }
+                        session.takeIf { it.account() != null }
                     }
                     challenge {
                         call.respond(HttpStatusCode.Unauthorized)

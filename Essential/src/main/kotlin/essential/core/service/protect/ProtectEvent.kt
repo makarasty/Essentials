@@ -17,6 +17,7 @@ import essential.core.Main.Companion.conf as coreConf
 import essential.core.ServerDescription
 import essential.core.firePlayerDataLoad
 import essential.core.loadJoinedPlayerData
+import essential.core.safeLocale
 import essential.core.useTemporaryPlayerData
 import essential.core.service.protect.ProtectService.Companion.conf
 import essential.core.service.protect.ProtectService.Companion.pluginData
@@ -32,6 +33,7 @@ import mindustry.gen.Groups
 import mindustry.net.ArcNetProvider
 import mindustry.net.NetworkIO
 import mindustry.net.Packets
+import mindustry.world.blocks.storage.CoreBlock
 import org.jetbrains.exposed.v1.r2dbc.select
 import org.jetbrains.exposed.v1.r2dbc.transactions.suspendTransaction
 import java.net.InetAddress
@@ -241,7 +243,7 @@ fun playerJoin(e: EventType.PlayerJoin) {
 
 @Event
 fun blockDestroy(e: EventType.BlockDestroyEvent) {
-    if (Vars.state.rules.pvp && conf.pvp.destroyCore && Vars.state.rules.coreCapture) {
+    if (Vars.state.rules.pvp && conf.pvp.destroyCore && Vars.state.rules.coreCapture && e.tile.block() is CoreBlock) {
         Fx.spawnShockwave.at(e.tile.getX(), e.tile.getY(), Vars.state.rules.dropZoneRadius)
         Damage.damage(
             Vars.world.tile(e.tile.pos()).team(),
@@ -263,6 +265,8 @@ fun playerDataLoaded(e: CustomEvents.PlayerDataLoadEnd) {
 
 @Event
 fun connectPacket(event: EventType.ConnectPacketEvent) {
+    event.packet.locale = safeLocale(event.packet.locale)
+
     // Shared by the async ban check and the synchronous rule checks below - both need to log and
     // announce the same way once a reason is known.
     fun kicked(reasonKey: String) {
@@ -309,7 +313,8 @@ fun connectPacket(event: EventType.ConnectPacketEvent) {
     if (kickReason.isEmpty() && coreConf.ban.useDatabase) {
         scope.launch {
             try {
-                if (checkPlayerBanned(event.packet.uuid, event.connection.address, event.packet.name)) {
+                // Not by name: everyone who shares a banned player's name would be kicked with them.
+                if (checkPlayerBannedByIpOrUuid(event.packet.uuid, event.connection.address)) {
                     kicked("banned")
                     arc.Core.app.post {
                         event.connection.kick(Packets.KickReason.banned)

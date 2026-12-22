@@ -58,6 +58,12 @@ class ChatBlacklistTest {
     }
 
     @Test
+    fun colourTagsDoNotSplitABlockedWord() = withBlacklist(regex = false, contents = "pineapple") {
+        assertTrue(isChatBlacklisted("pine[red]apple"), "a colour tag inside the word must not hide it")
+        assertFalse(isChatBlacklisted("pine[red]cone"), "stripping tags must not block an unrelated word")
+    }
+
+    @Test
     fun aMalformedRegexEntryDoesNotTakeDownTheOthers() = withBlacklist(regex = true, contents = "(\nbanana") {
         // Used to throw PatternSyntaxException out of the filter on every single message once one bad
         // line was in the file, not just refuse the one entry. The good entry must still match, and a
