@@ -184,6 +184,11 @@ suspend fun databaseInit(r2dbcUrl: String, user: String, pass: String) {
     // so the CONSTRAINT/INDEX filter below removed nothing and the difference between the live schema
     // and the Kotlin tables stayed invisible. The wider call is asked here so that difference can be
     // named; what is executed is still only the column half.
+    //
+    // Deprecated for MigrationUtils.statementsRequiredForDatabaseMigration, which also drops
+    // the columns the Kotlin tables do not know (addMissingAndDropUnmappedColumns in Exposed 1.3.1); on a
+    // shared database those can belong to a newer server.
+    @Suppress("DEPRECATION")
     val offered = runCatching {
         suspendTransaction {
             SchemaUtils.statementsRequiredToActualizeScheme(*existingTables.toTypedArray(), withLogs = false)
@@ -347,7 +352,7 @@ private suspend fun reshapeMapRatingIndex() {
     val createNew = "CREATE UNIQUE INDEX ${if (mysql) "" else "IF NOT EXISTS "}map_ratings_player_uuid_map_name_unique " +
         "ON map_ratings (player_uuid, map_name)"
     for (statement in listOf(dropOld, createNew)) {
-        runCatching { suspendTransaction { exec(statement) } }
+        val _ = runCatching { suspendTransaction { exec(statement) } }
     }
 }
 
@@ -597,7 +602,7 @@ private suspend fun R2dbcTransaction.withSavepoint(name: String, body: suspend (
                 Log.warn("Could not roll back to $name, so the rest of this upgrade will fail: ${it.message}")
             }
         }
-        runCatching { exec("RELEASE SAVEPOINT $name") }
+        val _ = runCatching { exec("RELEASE SAVEPOINT $name") }
     }
     return failure
 }

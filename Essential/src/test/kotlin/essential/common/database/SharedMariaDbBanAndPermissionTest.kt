@@ -126,7 +126,7 @@ class SharedMariaDbBanAndPermissionTest {
 
         // Vars.netServer.admins is a process global that Core.settings autosaves to disk, so a ban left
         // here outlives the JVM as well as the class.
-        bannedHere.forEach { runCatching { Vars.netServer.admins.unbanPlayerID(it) } }
+        bannedHere.forEach { val _ = runCatching { Vars.netServer.admins.unbanPlayerID(it) } }
         bannedHere.clear()
 
         previousLogger?.let { Log.logger = it }

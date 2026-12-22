@@ -54,8 +54,7 @@ class APMTracker {
          * skips building a set of it. Order-independent, like the set diff it guards: BuilderComp moves
          * the head plan to the back every tick it cannot build it, so an order-dependent hash rebuilt
          * the set and walked both diffs every tick for every builder with a stalled queue.
-         * ponytail: a 32-bit collision would let one real change go uncounted; compare exactly if the
-         * APM achievements ever need to be exact.
+         * A 32-bit collision lets one real change go uncounted, which the APM achievements tolerate.
          */
         internal fun planFingerprint(plans: Queue<BuildPlan>): Int {
             var h = plans.size

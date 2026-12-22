@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: [ "*" ]
 
   # One grouped PR a week, tested by CI. Mindustry and Arc stay pinned to the version the servers run.
   - package-ecosystem: gradle
@@ -13,6 +16,11 @@ updates:
     ignore:
       - dependency-name: "Anuken:*"
       - dependency-name: "com.github.Anuken*"
+      # 1.4+ breaks ROLLBACK TO SAVEPOINT on PostgreSQL. The live PostgreSQL test covers it.
+      - dependency-name: "org.jetbrains.exposed:*"
+      # Held on 3.5.x until the live MariaDB tests pass on a newer line; CI has no MariaDB either.
+      - dependency-name: "org.mariadb.jdbc:mariadb-java-client"
+        update-types: [ "version-update:semver-major", "version-update:semver-minor" ]
     groups:
       gradle:
         patterns: [ "*" ]

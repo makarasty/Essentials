@@ -29,6 +29,7 @@ object UiHarness {
      * Inline so [loadGame] sees the test class as its caller: its class-entry reset is keyed to the caller,
      * and a plain function here would make every ui class look like one class and skip the reset.
      */
+    @Suppress("NOTHING_TO_INLINE")
     inline fun load() {
         loadGame(true)
         dropUnits()

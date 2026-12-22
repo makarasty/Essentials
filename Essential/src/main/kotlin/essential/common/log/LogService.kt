@@ -134,7 +134,9 @@ internal fun stopLogWriter() {
 
     synchronized(writeLock) {
         drainQueue(allowRotate = false)
-        logFiles.values.forEach { runCatching { it.close() } }
+        for (file in logFiles.values) {
+            val _ = runCatching { file.close() }
+        }
         logFiles.clear()
     }
 }

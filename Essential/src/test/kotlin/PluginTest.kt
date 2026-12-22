@@ -50,6 +50,7 @@ import essential.core.pvpConnectPicks
 import essential.core.pvpPlayer
 import essential.core.pvpSpecters
 import essential.core.unitLimitMessageCooldown
+import essential.core.warpStartedAt
 import essential.core.worldEditSelection
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
@@ -185,7 +186,7 @@ class PluginTest {
                         NetServer.onDisconnect(leaving, "test class boundary")
                         Events.fire(EventType.PlayerLeave(leaving))
                     }
-                    runCatching { leaving.remove() }
+                    val _ = runCatching { leaving.remove() }
                 }
                 runCatching { Groups.player.update() }
                 waitUntil(3000) { players.isEmpty() && Groups.player.size() == 0 }
@@ -256,6 +257,7 @@ class PluginTest {
          */
         private fun resetPluginState() {
             isGlobalMute = false
+            warpStartedAt.clear()
             isCheated = false
             isSurrender = false
             unitLimitMessageCooldown = 0
@@ -274,7 +276,7 @@ class PluginTest {
             // Jobs, not data. The job itself re-checks `isPlayerOnline` after each delay, so the
             // window it can still write in is narrow - a leave that lands inside a load - but a
             // coroutine belonging to a class that has finished has nothing left to do either way.
-            playerDataRetries.values.forEach { job -> runCatching { job.cancel() } }
+            playerDataRetries.values.forEach { job -> val _ = runCatching { job.cancel() } }
             playerDataRetries.clear()
         }
 
@@ -584,7 +586,7 @@ class PluginTest {
                 listenerBaseline = null
             }
             timerBaseline?.let { baseline ->
-                scheduledTasks().forEach { task -> if (task !in baseline) runCatching { task.cancel() } }
+                scheduledTasks().forEach { task -> if (task !in baseline) task.cancel() }
                 timerBaseline = null
             }
             runBlocking {

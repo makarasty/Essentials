@@ -80,7 +80,7 @@ class LivePostgresUpgradeTest {
         DriverManager.getConnection(jdbc(database), user, pass)
 
     /**
-     * Skips the test when nothing is listening, which is this machine's and CI's normal state.
+     * Skips the test when nothing is listening, the normal state outside CI.
      *
      * The reason travels with the skip: a wrong password, a listener that is not PostgreSQL and an
      * absent server all fail the same probe, and a permanent silent skip is the same thing as the

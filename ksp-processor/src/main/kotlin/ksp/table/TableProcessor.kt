@@ -14,10 +14,10 @@ class TableProcessor(
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
         val symbols = resolver.getSymbolsWithAnnotation(GenerateCode::class.qualifiedName!!)
-        val unprocessed = symbols.filter { !it.validate() }.toList()
+        val unprocessed = symbols.filter { !it.validate(apiFeatures = apiFeatures) }.toList()
 
         symbols
-            .filter { it is KSClassDeclaration && it.validate() }
+            .filter { it is KSClassDeclaration && it.validate(apiFeatures = apiFeatures) }
             .forEach {
                 val classDeclaration = it as KSClassDeclaration
                 processDataClass(classDeclaration)
@@ -232,6 +232,8 @@ class TableProcessor(
             sb.append(" * in-memory copy of this row must never roll them back.\n")
         }
         sb.append(" */\n")
+        // Classes with an update() member call this one through an import alias (updateRow).
+        sb.append("@Suppress(\"EXTENSION_SHADOWED_BY_MEMBER\")\n")
         sb.append("@OptIn(ExperimentalTime::class)\n")
         sb.append("suspend fun $className.update(): Boolean {\n")
         sb.append("    val data = this\n")

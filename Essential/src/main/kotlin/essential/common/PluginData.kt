@@ -7,7 +7,7 @@ import essential.common.bundle.Bundle
 import essential.common.database.data.PlayerData
 import essential.common.database.data.PluginData
 import essential.common.util.toHString
-import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -123,7 +123,7 @@ class PlayerList : CopyOnWriteArrayList<PlayerData>() {
 }
 
 /** System time zone */
-val systemTimezone = TimeZone.currentSystemDefault()
+val systemTimezone = TimeZoneContext.System.currentTimeZone()
 
 /**
  * Per-session entity id sequence, a process-local counter and not shared/serialised state - it is

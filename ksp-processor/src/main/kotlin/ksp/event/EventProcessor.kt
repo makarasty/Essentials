@@ -57,12 +57,12 @@ class EventProcessor(
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
         val eventSymbols = resolver.getSymbolsWithAnnotation(Event::class.qualifiedName!!)
-        val unprocessed = eventSymbols.filter { !it.validate() }.toList()
+        val unprocessed = eventSymbols.filter { !it.validate(apiFeatures = apiFeatures) }.toList()
 
         // 이벤트 핸들러 생성 - 패키지별로 그룹화
         if (eventSymbols.any()) {
             val eventFunctions = eventSymbols
-                .filter { it is KSFunctionDeclaration && it.validate() }
+                .filter { it is KSFunctionDeclaration && it.validate(apiFeatures = apiFeatures) }
                 .map { it as KSFunctionDeclaration }
                 .toList()
 

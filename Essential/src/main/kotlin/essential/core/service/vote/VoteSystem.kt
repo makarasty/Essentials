@@ -404,7 +404,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                                         voteData.starter.name,
                                         name,
                                         voteData.reason!!,
-                                        onlinePlayers.toString()
+                                        onlinePlayers
                                     )
                                 )
                             } else {
@@ -423,7 +423,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                                         voteData.starter.name,
                                         name,
                                         voteData.reason!!,
-                                        onlinePlayers.toString()
+                                        onlinePlayers
                                     )
                                 )
                             }
@@ -529,14 +529,10 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
 
                                     3 -> {
                                         send("command.vote.random.fill.core")
-                                        Vars.content.items().forEach {
-                                            if (!it.isHidden) {
-                                                Vars.state.teams.cores(voteData.starter.player.team())
-                                                    .first().items.add(
-                                                        it,
-                                                        kotlin.random.Random.nextInt(2000)
-                                                    )
-                                            }
+                                        // The starter's team can lose its last core while the vote runs.
+                                        val core = Vars.state.teams.cores(voteData.starter.player.team()).firstOpt()
+                                        if (core != null) Vars.content.items().forEach {
+                                            if (!it.isHidden) core.items.add(it, kotlin.random.Random.nextInt(2000))
                                         }
                                     }
 

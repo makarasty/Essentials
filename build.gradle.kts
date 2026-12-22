@@ -1,4 +1,7 @@
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
     alias(libs.plugins.kotlin)
@@ -15,6 +18,23 @@ subprojects {
     apply(plugin = "org.jetbrains.kotlin.plugin.serialization")
     apply(plugin = "com.gradleup.shadow")
     apply(plugin = "maven-publish")
+
+    // Java 17 is what the README promises. Without a pinned target the jar inherits the version of the
+    // JDK that builds it, and one built with 21 does not load on a Java 17 server.
+    tasks.withType<JavaCompile>().configureEach {
+        options.release = 17
+    }
+    extensions.configure<KotlinJvmProjectExtension> {
+        compilerOptions {
+            jvmTarget = JvmTarget.JVM_17
+            freeCompilerArgs.add("-Xjdk-release=17")
+            allWarningsAsErrors = true
+        }
+    }
+    // Test teardowns drop the result of runCatching on purpose.
+    tasks.named<KotlinJvmCompile>("compileTestKotlin") {
+        compilerOptions.freeCompilerArgs.add("-Xwarning-level=RETURN_VALUE_NOT_USED:disabled")
+    }
 
     tasks.shadowJar {
         mergeServiceFiles()
