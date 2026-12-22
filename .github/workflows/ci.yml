@@ -58,7 +58,8 @@ jobs:
 
     # build, not just shadowJar: nothing else runs the suite on a push.
     - name: Build and run tests
-      run: ./gradlew build shadowJar
+      # Maven Central answers a busy runner with 429 (2026-12-22); the default three tries give up in seconds.
+      run: ./gradlew build shadowJar -Dorg.gradle.internal.network.retry.max.attempts=7
 
     - name: Keep the jar for the publish job
       if: github.event_name == 'push'
