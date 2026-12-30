@@ -55,6 +55,13 @@ data class Feature(
     val pvp: PvP = PvP(),
     @YamlComment("Leveling system")
     val level: LevelConfig = LevelConfig(),
+    @YamlComment(
+        "Count what happens on this server in the players' shared statistics: PvP wins, losses and core kills,",
+        "wave and attack clears, blocks built and broken, play time and all experience.",
+        "Set false on a server whose games must not show in /ranking of the servers sharing its database.",
+        "Achievements and contribution are separate: module.achievement and module.contribution.",
+    )
+    val recordStats: Boolean = true,
     @YamlComment("Game mode settings (wave survival, etc.)")
     val game: Game = Game(),
     @YamlComment("Player name blacklist settings")

@@ -562,7 +562,7 @@ fun tap(event: TapEvent) {
 @Event
 fun wave(event: WaveEvent) {
     ServerDescription.changed()
-    for (data in players) {
+    if (conf.feature.recordStats) for (data in players) {
         if (conf.feature.level.playExp) data.exp += ExpTuning.WAVE_CLEAR_XP
         data.waveClear++
     }
@@ -949,7 +949,7 @@ fun gameOver(event: GameOverEvent) {
         }
     }
 
-    if (!Vars.state.rules.infiniteResources) {
+    if (conf.feature.recordStats && !Vars.state.rules.infiniteResources) {
         if (Vars.state.rules.pvp) {
             if (event.winner != null && event.winner != Team.derelict) {
                 for (data in players) {
@@ -1023,7 +1023,8 @@ fun blockBuildEnd(event: BlockBuildEndEvent) {
                     }
 
                     val lastBlock = WorldHistoryBuffer.getLastBlock(tile.x, tile.y)
-                    if (!Vars.state.rules.infiniteResources &&
+                    if (conf.feature.recordStats &&
+                        !Vars.state.rules.infiniteResources &&
                         tile.build != null &&
                         tile.build.maxHealth() == tile.block().health.toFloat() &&
                         (lastBlock == null || lastBlock != tile.block().name)) {
@@ -1071,7 +1072,7 @@ fun blockBuildEnd(event: BlockBuildEndEvent) {
                         )
                     )
 
-                    if (!Vars.state.rules.infiniteResources) {
+                    if (conf.feature.recordStats && !Vars.state.rules.infiniteResources) {
                         target.blockBreakCount++
                         if (conf.feature.level.blockExp) {
                             val removedExp = blockExp[checkValidBlock(tile)] ?: 0
@@ -1544,7 +1545,7 @@ fun buildingBulletDestroy(event: BuildingBulletDestroyEvent) {
     if (Vars.state.rules.pvp && event.build.block is CoreBlock && event.build.closestCore() == null) {
         // Only the player whose unit fired the killing shot; a turret's shot or friendly fire credits nobody.
         val shooter = (event.bullet.owner as? Unit)?.player?.let { findPlayerData(it.uuid()) }
-        if (shooter != null && event.bullet.team != event.build.team) shooter.pvpEliminatedCount++
+        if (conf.feature.recordStats && shooter != null && event.bullet.team != event.build.team) shooter.pvpEliminatedCount++
         for (data in players) {
             data.send("event.bullet.kill", event.bullet.team.coloredName(), event.build.team.coloredName())
         }
@@ -1844,6 +1845,7 @@ private suspend fun recordExpJson(record: ExpRecord) = expJsonMutex.withLock {
 }
 
 fun earnEXP(winner: Team, p: Playerc, target: PlayerData, isConnected: Boolean) {
+    if (!conf.feature.recordStats) return // a passed `vote map` pays through here without a game over
     val oldLevel = target.level
     var result: Int = target.currentExp
     val time = target.currentPlayTime

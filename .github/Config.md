@@ -70,6 +70,7 @@ feature:
     display: false
     blockExp: true
     playExp: true
+  recordStats: true
   game:
     wave:
       autoSkip: 1
@@ -322,6 +323,12 @@ Default: ``false``<br>
 Treat each entry as a regular expression that must match the whole name. ``false`` kicks any name that contains the entry as plain text.
 
 ## feature (single keys)
+
+### feature.recordStats
+
+Default: ``true``<br>
+Count what happens on this server in the players' statistics: PvP wins, losses and core kills, wave and attack clears, blocks built and broken, play time and all experience. ``false`` leaves the numbers in ``/info`` and ``/ranking`` as they were, for a server (duels, events) that shares its database with others and must not change their rankings. Attendance days, the last login and the last map are still saved, and ``/exp`` still works.<br>
+Achievements and contribution scores have their own switches: turn ``module.achievement`` and ``module.contribution`` off too. ``feature.pvp.manageTeams`` does not affect any of this.
 
 ### feature.count
 

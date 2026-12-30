@@ -893,7 +893,7 @@ object Trigger {
             players.removeIf { it.player.con() == null || it.player.con().hasDisconnected }
 
             players.forEach {
-                it.totalPlayed++
+                if (conf.feature.recordStats) it.totalPlayed++
                 it.currentPlayTime++
 
                 if (it.animatedName) {
@@ -954,7 +954,7 @@ object Trigger {
                     it.mousePosition = activityMark(it)
                 }
 
-                if (conf.feature.level.playExp) {
+                if (conf.feature.recordStats && conf.feature.level.playExp) {
                     val randomResult = (Random.nextInt(ExpTuning.PLAY_SECOND_XP_BOUND) * it.expMultiplier)
                     it.exp += randomResult.toInt()
                     it.currentExp += randomResult.toInt()
@@ -1061,10 +1061,11 @@ object Trigger {
 
         pvpPlayer.remove(data.uuid)
         pvpSpecters.add(data.uuid)
-        data.pvpLoseCount++
+        if (conf.feature.recordStats) data.pvpLoseCount++
         if (conf.feature.pvp.manageTeams && conf.feature.pvp.spector) {
             player.changeTeam(Team.derelict)
         }
+        if (!conf.feature.recordStats) return
 
         val score = if (conf.feature.level.playExp) data.currentPlayTime + 5000 else 0
         data.exp += (score * data.expMultiplier).toInt()
