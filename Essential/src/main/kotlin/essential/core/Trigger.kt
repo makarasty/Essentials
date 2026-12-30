@@ -13,7 +13,6 @@ import essential.common.bundle.Bundle
 import essential.common.event.CustomEvents
 import essential.common.database.data.PlayerData
 import essential.common.database.data.cleanupExpiredRoutingPermissions
-import essential.common.database.data.grantRoutingPermission
 import essential.common.database.data.plugin.WarpBlock
 import essential.common.database.data.plugin.WarpCount
 import essential.common.database.data.plugin.WarpTotal
@@ -22,7 +21,6 @@ import essential.common.permission.Permission
 import essential.common.players
 import essential.common.pluginData
 import essential.common.rootPath
-import essential.common.systemTimezone
 import essential.common.timeSource
 import essential.common.util.changeTeam
 import essential.common.util.findPlayerData
@@ -32,7 +30,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.datetime.toLocalDateTime
 import mindustry.Vars
 import mindustry.content.Blocks
 import mindustry.content.Fx
@@ -59,9 +56,7 @@ import java.nio.ByteBuffer
 import java.util.function.Consumer
 import kotlin.math.floor
 import kotlin.random.Random
-import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 import essential.common.database.data.update
 
 /** Mindustry colour tags, stripped before a name is re-coloured. Compiled once: [Trigger] used to
@@ -73,6 +68,9 @@ private val RAINBOW = arrayOf(
     "[#ff0000]", "[#ff7f00]", "[#ffff00]", "[#7fff00]", "[#00ff00]", "[#00ff7f]",
     "[#00ffff]", "[#007fff]", "[#0000ff]", "[#8000ff]", "[#ff00ff]"
 )
+
+/** Marks `totalPlayers` in the engine's settings as set by this plugin. */
+private const val TOTAL_IS_OURS = "essentials-total-players"
 
 object Trigger {
     fun pingHostImpl(address: String, port: Int, listener: Consumer<Host>) {
@@ -404,6 +402,8 @@ object Trigger {
                                 serverInfo, resolved, total, elapsed.toFloat() + 3f
                             )
                             Core.app.post { draw(cycle) }
+                        } else {
+                            Core.app.post { publishTotal(null) }
                         }
 
                         pingFailures.ok()
@@ -643,11 +643,24 @@ object Trigger {
                 // PluginData row and costs nothing unused.
             }
 
-            if (conf.feature.count) {
+            publishTotal(if (conf.feature.count) cycle.total + Groups.player.size() else null)
+        }
+
+        /**
+         * The player count the server list shows: [total], or with null the engine's own count again. The engine
+         * reads this setting for as long as it is there, across restarts too, so one left behind freezes the count.
+         * With the count off only a total this plugin has set is taken away, as another plugin may publish its own.
+         */
+        private fun publishTotal(total: Int?) {
+            val settings = Core.settings
+            if (total != null) {
                 // Settings.put marks the whole settings file dirty even for the same value, and the
                 // next autosave then rewrites settings.bin: every three seconds for an unchanged count.
-                val total = cycle.total + Groups.player.size()
-                if (Core.settings.getInt("totalPlayers", -1) != total) Core.settings.put("totalPlayers", total)
+                if (settings.getInt("totalPlayers", -1) != total) settings.put("totalPlayers", total)
+                if (!settings.has(TOTAL_IS_OURS)) settings.put(TOTAL_IS_OURS, true)
+            } else if (conf.feature.count || settings.has(TOTAL_IS_OURS)) {
+                if (settings.has("totalPlayers")) settings.remove("totalPlayers")
+                if (settings.has(TOTAL_IS_OURS)) settings.remove(TOTAL_IS_OURS)
             }
         }
 
@@ -827,25 +840,7 @@ object Trigger {
 
                         Log.info(Bundle()["log.warp.move", data.player.plainName(), two.ip, two.port.toString()])
 
-                        val hubMapName = pluginData.hubMapName
-                        scope.launch {
-                            data.lastPlayedWorldName = Vars.state.map.plainName()
-                            data.lastPlayedWorldMode = Vars.state.rules.modeName
-                            data.lastLogoutDate = Clock.System.now().toLocalDateTime(systemTimezone)
-                            data.isConnected = false
-                            data.update()
-
-                            if (hubMapName != null && warpMapName == hubMapName) {
-                                val targetServerName = "${two.ip}:${two.port}"
-                                val hubConnectionTime = Instant.fromEpochMilliseconds(data.player.con().connectTime).toLocalDateTime(systemTimezone)
-                                grantRoutingPermission(data.player.uuid(), hubMapName, targetServerName, two.port, hubConnectionTime)
-                            }
-                            val transfer = CustomEvents.ServerTransfer(data.player, two.ip, two.port)
-                            Events.fire(transfer)
-                            if (!transfer.handled) {
-                                Call.connect(data.player.con(), transfer.ip, transfer.port)
-                            }
-                        }
+                        transferPlayer(data, two.ip, two.port)
                         break
                     }
                 }
@@ -923,28 +918,7 @@ object Trigger {
                                 it.player.kick(it.bundle["event.player.afk"])
                             } else {
                                 val (host, port) = target
-
-                                val currentMapName = Vars.state.map.name()
-                                val hubMapName = pluginData.hubMapName
-                                scope.launch {
-                                    it.lastPlayedWorldName = Vars.state.map.plainName()
-                                    it.lastPlayedWorldMode = Vars.state.rules.modeName
-                                    it.lastLogoutDate = Clock.System.now().toLocalDateTime(systemTimezone)
-                                    it.isConnected = false
-                                    it.update()
-
-                                    if (hubMapName != null && currentMapName == hubMapName) {
-                                        val targetServerName = "$host:$port"
-                                        val hubConnectionTime = Instant.fromEpochMilliseconds(it.player.con().connectTime).toLocalDateTime(systemTimezone)
-                                        grantRoutingPermission(it.player.uuid(), hubMapName, targetServerName, port, hubConnectionTime)
-                                        Log.debug("Granted routing permission for ${it.player.plainName()} to $targetServerName (AFK)")
-                                    }
-                                    val transfer = CustomEvents.ServerTransfer(it.player, host, port)
-                                    Events.fire(transfer)
-                                    if (!transfer.handled) {
-                                        Call.connect(it.player.con(), transfer.ip, transfer.port)
-                                    }
-                                }
+                                transferPlayer(it, host, port)
                             }
                         }
                     }

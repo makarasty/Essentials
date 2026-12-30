@@ -30,6 +30,7 @@ class AchievementLeaveTest {
             loadGame(true)
             done = true
         }
+        beginRound()
     }
 
     @AfterTest
@@ -66,6 +67,7 @@ class AchievementLeaveTest {
             )
             assertEquals("7", row(data.uuid)?.status?.get("record.wave"), "a change made since the leave was lost")
 
+            beginRound()
             achievementGameover(EventType.GameOverEvent(Team.crux))
             assertFalse(
                 waitUntil(1000) { row(data.uuid)?.status?.get("record.pvp.leave.lose") != "1" },

@@ -73,11 +73,34 @@ fun nextMapTally(): List<Pair<Map, Int>> = mapVotes.values.groupingBy { it }.eac
 /** The map the /nextmap round's votes pick - the most voted - or null with no votes. */
 fun nextMapWinner(): Map? = nextMapTally().firstOrNull()?.first
 
+/** The event that ended the round being played, or null while it runs. */
+private var roundEnd: GameOverEvent? = null
+
+/** Whether the round has ended and the next map is on its way: the engine has picked it and loads it on a timer. */
+val isRoundOver: Boolean get() = roundEnd != null
+
+/**
+ * Whether [event] is the one that ended this round. A leaver, /gg or a vote can end a round again while the next map
+ * is on its way, and settling it once more would pay and count everything twice. Every handler that settles a round
+ * asks here, in any order.
+ */
+internal fun endsRound(event: GameOverEvent): Boolean {
+    if (roundEnd == null) roundEnd = event
+    return roundEnd === event
+}
+
+/** A world has loaded, and with it a round has begun. */
+internal fun beginRound() {
+    roundEnd = null
+}
+
 /**
  * Ends the map as a surrender to the wave team, so the usual game-over flow moves on: to [next] when it is given,
  * else to the map the server picks. How a passed /rtv, `vote map` and `vote gg` change the map.
+ * Does nothing once the round is over: [next] would stay behind and replace the map after the coming one.
  */
 fun endMap(next: Map? = null) {
+    if (isRoundOver) return
     isSurrender = true
     if (next != null) {
         Vars.maps.setNextMapOverride(next)

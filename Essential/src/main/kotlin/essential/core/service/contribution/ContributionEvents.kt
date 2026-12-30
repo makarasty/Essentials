@@ -11,6 +11,7 @@ import essential.common.offlinePlayers
 import essential.common.players
 import essential.common.util.findPlayerData
 import essential.core.Main.Companion.scope
+import essential.core.endsRound
 import essential.core.service.contribution.ContributionService.Companion.conf
 import kotlinx.coroutines.launch
 import ksp.event.Event
@@ -250,7 +251,7 @@ fun unitDestroy(event: UnitDestroyEvent) {
 
 @Event
 fun gameOver(event: GameOverEvent) {
-    if (!conf.enabled) return
+    if (!conf.enabled || !endsRound(event)) return
     val mode = when {
         Vars.state.rules.pvp -> "pvp"
         Vars.state.rules.attackMode -> "attack"

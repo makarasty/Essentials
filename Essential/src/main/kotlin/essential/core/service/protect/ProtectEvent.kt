@@ -1,8 +1,6 @@
 package essential.core.service.protect
 
 import arc.Events
-import arc.net.Server
-import arc.net.ServerDiscoveryHandler
 import arc.util.Log
 import arc.util.Timer
 import essential.common.bundle.Bundle
@@ -30,15 +28,12 @@ import mindustry.entities.Damage
 import mindustry.game.EventType
 import mindustry.gen.Call
 import mindustry.gen.Groups
-import mindustry.net.ArcNetProvider
-import mindustry.net.NetworkIO
 import mindustry.net.Packets
 import mindustry.world.blocks.storage.CoreBlock
 import org.jetbrains.exposed.v1.r2dbc.select
 import org.jetbrains.exposed.v1.r2dbc.transactions.suspendTransaction
 import java.net.InetAddress
 import java.net.UnknownHostException
-import java.nio.ByteBuffer
 
 var pvpCount: Int = 0
 var originalBlockMultiplier: Float = 0f
@@ -49,35 +44,6 @@ var coldData: Set<String>? = null
 
 @Event
 fun worldLoadEnd(event: EventType.WorldLoadEndEvent) {
-    try {
-        val inner: Class<*> = (Vars.platform.net as ArcNetProvider).javaClass
-        val field = inner.getDeclaredField("server")
-        field.setAccessible(true)
-
-        val serverInstance = field[Vars.platform.net]
-
-        val innerClass: Class<*> = field[Vars.platform.net].javaClass
-        val method = innerClass.getMethod("setDiscoveryHandler", ServerDiscoveryHandler::class.java)
-
-        val handler = ServerDiscoveryHandler { inetAddress, responseHandler ->
-            if (!Vars.netServer.admins.isIPBanned(inetAddress.hostAddress)) {
-                val buffer: ByteBuffer = NetworkIO.writeServerData()
-                buffer.position(0)
-                responseHandler.respond(buffer)
-            } else {
-                responseHandler.respond(ByteBuffer.allocate(0))
-            }
-        }
-
-        method.invoke(serverInstance, handler)
-    } catch (e: java.lang.Exception) {
-        e.printStackTrace()
-    }
-
-    val filter: Server.ServerConnectFilter =
-        Server.ServerConnectFilter { s -> !Vars.netServer.admins.bannedIPs.contains(s) }
-    Vars.platform.net.connectFilter = filter
-
     applyPeaceMode()
 }
 
@@ -315,8 +281,9 @@ fun connectPacket(event: EventType.ConnectPacketEvent) {
             try {
                 // Not by name: everyone who shares a banned player's name would be kicked with them.
                 if (checkPlayerBannedByIpOrUuid(event.packet.uuid, event.connection.address)) {
-                    kicked("banned")
+                    // Listeners of the announcement read game state, so it goes to the game thread with the kick
                     arc.Core.app.post {
+                        kicked("banned")
                         event.connection.kick(Packets.KickReason.banned)
                     }
                 }

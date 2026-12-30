@@ -31,6 +31,7 @@ class GameOverExpTest {
     @BeforeTest
     fun setup() {
         loadGame(true)
+        beginRound()
     }
 
     /**

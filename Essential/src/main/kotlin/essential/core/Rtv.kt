@@ -106,6 +106,12 @@ object Rtv {
         if (count >= needed) change()
     }
 
+    /** The round is over and the next map is on its way: a running vote has nothing left to decide. */
+    fun roundOver() {
+        clearVotes()
+        changing = true
+    }
+
     fun reset() {
         clearVotes()
         cooldown.clear()

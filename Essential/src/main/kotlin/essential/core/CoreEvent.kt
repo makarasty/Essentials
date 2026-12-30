@@ -29,16 +29,14 @@ import essential.core.ui.HelpMenu
 import essential.core.ui.TextInput
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.daysUntil
 import kotlinx.datetime.toLocalDateTime
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import ksp.event.Event
 import mindustry.Vars
 import mindustry.content.Blocks
@@ -70,6 +68,7 @@ import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.regex.PatternSyntaxException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -134,6 +133,34 @@ internal val warpStartedAt = HashMap<String, TimeMark>()
 internal fun tryStartWarp(uuid: String): Boolean {
     warpStartedAt.values.removeIf { it.elapsedNow() >= WarpTuning.COOLDOWN_SECONDS.seconds }
     return warpStartedAt.putIfAbsent(uuid, timeSource.markNow()) == null
+}
+
+/**
+ * Sends the player of [data] to the server at [ip]:[port], once their last place is saved and, from the hub map, the
+ * way there is allowed. Game thread; the database work runs off it, the hand-over on it again.
+ */
+@OptIn(ExperimentalTime::class)
+internal fun transferPlayer(data: PlayerData, ip: String, port: Int) {
+    val player = data.player
+    val con = player.con() ?: return
+    val hubMapName = pluginData.hubMapName?.takeIf { it == Vars.state.map.name() }
+    data.lastPlayedWorldName = Vars.state.map.plainName()
+    data.lastPlayedWorldMode = Vars.state.rules.modeName
+    data.lastLogoutDate = Clock.System.now().toLocalDateTime(systemTimezone)
+    data.isConnected = false
+    scope.launch {
+        data.update()
+        if (hubMapName != null) {
+            val connectedAt = Instant.fromEpochMilliseconds(con.connectTime).toLocalDateTime(systemTimezone)
+            grantRoutingPermission(player.uuid(), hubMapName, "$ip:$port", port, connectedAt)
+        }
+        Core.app.post {
+            if (con.hasDisconnected) return@post
+            val transfer = CustomEvents.ServerTransfer(player, ip, port)
+            Events.fire(transfer)
+            if (!transfer.handled) Call.connect(con, transfer.ip, transfer.port)
+        }
+    }
 }
 
 internal fun normalizedMotdLocale(rawLocale: String): String? {
@@ -305,26 +332,7 @@ fun tap(event: TapEvent) {
                         )]
                     )
 
-                    val currentMapName = Vars.state.map.name()
-                    val hubMapName = pluginData.hubMapName
-                    scope.launch {
-                        data.lastPlayedWorldName = Vars.state.map.plainName()
-                        data.lastPlayedWorldMode = Vars.state.rules.modeName
-                        data.lastLogoutDate = Clock.System.now().toLocalDateTime(systemTimezone)
-                        data.isConnected = false
-                        data.update()
-
-                        if (hubMapName != null && currentMapName == hubMapName) {
-                            val targetServerName = "${two.ip}:${two.port}"
-                            val hubConnectionTime = Instant.fromEpochMilliseconds(event.player.con().connectTime).toLocalDateTime(systemTimezone)
-                            grantRoutingPermission(event.player.uuid(), hubMapName, targetServerName, two.port, hubConnectionTime)
-                        }
-                        val transfer = CustomEvents.ServerTransfer(event.player, two.ip, two.port)
-                        Events.fire(transfer)
-                        if (!transfer.handled) {
-                            Call.connect(event.player.con(), transfer.ip, transfer.port)
-                        }
-                    }
+                    transferPlayer(data, two.ip, two.port)
                 } else {
                     Events.fire(CustomEvents.ServerUnreachable(event.player, two.ip, two.port, false, two.description))
                 }
@@ -345,26 +353,7 @@ fun tap(event: TapEvent) {
 
                 Log.info(Bundle()["log.warp.move", event.player.plainName(), two.ip, two.port.toString()])
 
-                val currentMapName = Vars.state.map.name()
-                val hubMapName = pluginData.hubMapName
-                scope.launch {
-                    data.lastPlayedWorldName = Vars.state.map.plainName()
-                    data.lastPlayedWorldMode = Vars.state.rules.modeName
-                    data.lastLogoutDate = Clock.System.now().toLocalDateTime(systemTimezone)
-                    data.isConnected = false
-                    data.update()
-
-                    if (hubMapName != null && currentMapName == hubMapName) {
-                        val targetServerName = "${two.ip}:${two.port}"
-                        val hubConnectionTime = Instant.fromEpochMilliseconds(event.player.con().connectTime).toLocalDateTime(systemTimezone)
-                        grantRoutingPermission(event.player.uuid(), hubMapName, targetServerName, two.port, hubConnectionTime)
-                    }
-                    val transfer = CustomEvents.ServerTransfer(event.player, two.ip, two.port)
-                    Events.fire(transfer)
-                    if (!transfer.handled) {
-                        Call.connect(event.player.con(), transfer.ip, transfer.port)
-                    }
-                }
+                transferPlayer(data, two.ip, two.port)
                 continue
             }
         }
@@ -715,6 +704,8 @@ suspend fun loadJoinedPlayerData(
             Log.err("Player data load timed out for ${player.plainName()} (${player.uuid()})")
         }
     } catch (e: Exception) {
+        // A player who leaves cancels the load, which is no failure. A timeout inside [read] cancels nothing here.
+        currentCoroutineContext().ensureActive()
         Log.err("Failed to load player data for ${player.plainName()} (${player.uuid()})", e)
         JoinedPlayerData(null)
     }
@@ -897,6 +888,8 @@ private val mapRateRatingMenu: Int by lazy {
 
 @Event
 fun gameOver(event: GameOverEvent) {
+    if (!endsRound(event)) return
+    Rtv.roundOver()
     MatchClock.reset()
     ServerDescription.changed()
     gameOverCount++
@@ -995,7 +988,6 @@ fun gameOver(event: GameOverEvent) {
             }
         }
     }
-    offlinePlayers.clear()
 
     // Clear the world history database
     scope.launch {
@@ -1262,7 +1254,7 @@ fun playerLeave(event: PlayerLeave) {
             }
         }
         players.removeIf { it.uuid == data.uuid }
-        // The snapshot stays parked in offlinePlayers until game over; the leaver's own Player would keep
+        // The snapshot stays parked in offlinePlayers until the next map; the leaver's own Player would keep
         // the closed socket and its ~57 KB of buffers alive that long, so the snapshot gets a stand-in.
         data.player = detachedPlayer(event.player)
         // PvpTeamAssigner hands a known uuid its recorded team back, which is only what a rejoin should
@@ -1288,26 +1280,55 @@ fun playerBan(event: PlayerBanEvent) {
         LogType.Player,
         Bundle()["log.player.banned", info.ips.firstOpt() ?: info.lastIP, info.names.firstOpt() ?: info.lastName]
     )
-    scope.launch {
-        createBanInfo(info, null)
-    }
+    scope.launch { createBanInfo(info, null) }
+    forgetEndedBans(listOf(event.uuid))
+}
+
+/** An address ban bans every player seen on it, those whose temporary ban is over included. */
+@Event
+fun playerIpBan(event: PlayerIpBanEvent) {
+    forgetEndedBans(Vars.netServer.admins.findByIPs(event.ip).toList().map { it.id })
+}
+
+/**
+ * For a ban just placed on [uuids]. The end of an earlier temporary ban stays in the row (see [TempBan.tick]), and the
+ * next sweep would lift the new ban by it. An expiry still to come stays: `tempban` stores its own beside this event,
+ * and the Discord bot's temporary ban also bans each address of the player.
+ */
+private fun forgetEndedBans(uuids: List<String>) {
+    TempBan.keep(uuids)
+    val at = Clock.System.now().toLocalDateTime(systemTimezone)
+    scope.launch { TempBan.clearBanExpire(uuids, TempBan.Expiry.ENDED, at) }
 }
 
 @Event
 fun playerUnban(event: PlayerUnbanEvent) {
-    Events.fire(CustomEvents.PlayerUnbanned(Vars.netServer.admins.getInfo(event.uuid).lastName, currentTime()))
+    val ownLift = TempBan.isOwnLift(event.uuid)
+    // The rows every server shares first: a listener of the announcement below that throws must not keep the ban.
     scope.launch {
-        removeBanInfoByUUID(event.uuid)
-        TempBan.onUnban(event.uuid)
+        try {
+            removeBanInfoByUUID(event.uuid)
+        } finally {
+            if (!ownLift) TempBan.clearBanExpire(event.uuid)
+        }
     }
+    Events.fire(CustomEvents.PlayerUnbanned(Vars.netServer.admins.getInfo(event.uuid).lastName, currentTime()))
 }
 
 @Event
 fun playerIpUnban(eent: PlayerIpUnbanEvent) {
     // Clear the row every server shares first. The announcement below is cosmetic, and anything that
     // throws in it used to strand the ban on the other five servers while this one reported success.
+    // The engine has lifted the ban of every player seen on the address, temporary bans included, so
+    // their expiry goes too: a joining player is refused by it alone. One in the past refuses nobody, and
+    // another server's sweep may still need it.
+    val uuids = Vars.netServer.admins.findByIPs(eent.ip).toList().map { it.id }
     scope.launch {
-        removeBanInfoByIP(eent.ip)
+        try {
+            removeBanInfoByIP(eent.ip)
+        } finally {
+            TempBan.clearBanExpire(uuids, TempBan.Expiry.RUNNING)
+        }
     }
     // The engine fires this for any address that was in the ban list, whether or not a PlayerInfo
     // carries it, so findByIP legitimately returns null for hand-banned or pruned addresses.
@@ -1322,6 +1343,7 @@ fun undoMenuChoose(event: MenuOptionChooseEvent) {
 
 @Event
 fun worldLoad(event: WorldLoadEvent) {
+    beginRound()
     MatchClock.reset()
     ServerDescription.changed()
     mapStartTime = timeSource.markNow()
@@ -1333,6 +1355,9 @@ fun worldLoad(event: WorldLoadEvent) {
     // another vote, so the map kept an entry for everyone who has ever voted on this process. Expired
     // ones only - an unexpired cooldown still has time to run and a map change does not pay it off.
     voterCooldown.values.removeIf { it.hasPassedNow() }
+    // Here and not at game over: /changemap and `vote back` replace the map without one, and the contribution
+    // module reads this list at game over too, in an order nobody fixes.
+    offlinePlayers.clear()
     // The coordinates in here are tile positions on the map that is being replaced.
     worldEditSelection.clear()
     // A Tile from the replaced world keeps its old build reference, so the liveness check on the read
@@ -1420,16 +1445,25 @@ fun worldLoad(event: WorldLoadEvent) {
 
 private val blacklistPatterns = HashMap<String, Regex>()
 
+/** An entry that is no valid pattern stands for its own text: it used to throw on every connect and refuse everybody. */
+private fun blacklistPattern(text: String): Regex = blacklistPatterns.getOrPut(text) {
+    try {
+        Regex(text)
+    } catch (_: PatternSyntaxException) {
+        Log.warn("Name blacklist: invalid regex '@', matching it as plain text", text)
+        Regex.fromLiteral(text)
+    }
+}
+
 @Event
 fun connectPacket(event: ConnectPacketEvent) {
     // This event fires before the engine copies the locale onto the player.
     event.packet.locale = safeLocale(event.packet.locale)
 
     if (conf.feature.blacklist.enabled) {
-        pluginData.data.blacklistedNames.forEach { text ->
-            // Compiled only in regex mode, and once per entry: a plain-text entry such as "[admin]" is
-            // not a valid pattern, and compiling it anyway threw out of this handler on every connect.
-            val hit = if (conf.feature.blacklist.regex) blacklistPatterns.getOrPut(text) { Regex(text) }.matches(event.packet.name)
+        for (text in pluginData.data.blacklistedNames) {
+            // Compiled only in regex mode, and once per entry
+            val hit = if (conf.feature.blacklist.regex) blacklistPattern(text).matches(event.packet.name)
             else event.packet.name.contains(text)
             if (hit) {
                 event.connection.kick(Bundle(event.packet.locale)["event.player.name.blacklisted"], 0L)
@@ -1445,7 +1479,7 @@ fun connectPacket(event: ConnectPacketEvent) {
                     )
                 )
                 Log.info(reason)
-                return@forEach
+                return
             }
         }
     }
@@ -1465,20 +1499,21 @@ fun connectPacket(event: ConnectPacketEvent) {
                     consumeRoutingPermission(event.packet.uuid, targetServerName, targetPort)
 
                 if (!hasRoutingPermission) {
-                    // This closure runs on Dispatchers.IO, unlike a Timer.Task body - a real other
-                    // thread, so the kick has to reach the connection the way its siblings in
-                    // playerConnect do: posted to the game thread rather than called from here.
-                    Core.app.post { event.connection.kick("Direct connection denied - must route through hub server", 0L) }
                     writeLog(
                         LogType.Player,
                         Bundle()["event.player.kick", event.packet.name, event.packet.uuid, event.connection.address, "Direct connection denied - must route through hub"]
                     )
-                    Events.fire(
-                        CustomEvents.PlayerConnectKicked(
-                            event.packet.name,
-                            "Direct connection denied - must route through hub"
+                    // This closure runs on Dispatchers.IO, unlike a Timer.Task body - a real other
+                    // thread, so the kick and the listeners of its announcement are posted to the game thread.
+                    Core.app.post {
+                        event.connection.kick("Direct connection denied - must route through hub server", 0L)
+                        Events.fire(
+                            CustomEvents.PlayerConnectKicked(
+                                event.packet.name,
+                                "Direct connection denied - must route through hub"
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -1598,15 +1633,16 @@ fun configFileModified(event: CustomEvents.ConfigFileModified) {
                     // The description timer is built from the config; rebuild it with the new one.
                     // Config events already arrive on the game thread, so this only defers start()
                     // to the next frame rather than rendering inside the reload.
-                    Core.app.post { ServerDescription.start(); ModuleRuntime.reloadEnabledConfigurations() }
-                    Log.info(Bundle()["config.reloaded"])
+                    Core.app.post {
+                        ServerDescription.start()
+                        if (ModuleRuntime.reloadEnabledConfigurations()) Log.info(Bundle()["config.reloaded"])
+                    }
                 }
             }
 
-            // Every file under config/ is watched, but only this one is re-read. An operator who had
-            // just watched config.yaml reload live got nothing at all for config_chat.yaml and the
-            // rest - not even a line saying the edit is sitting there unapplied.
-            else -> Log.info("[Config] ${event.paths} changed. Only config.yaml reloads by itself; restart the server to apply this one.")
+            // Every file under config/ is watched, but only this one is re-read by itself. Without a line
+            // here an edit of config_chat.yaml and the rest would sit there unapplied and unmentioned.
+            else -> Log.info("[Config] ${event.paths} changed. Only config.yaml reloads by itself; type `reload` to apply this one or to see that it needs a restart.")
         }
     }
 }
@@ -1798,54 +1834,7 @@ fun selectAutoTeam(uuid: String, targetPlayers: List<PlayerData> = players): Tea
     return playableTeams.filter { count(it) == fewest }.minBy(::winRate)
 }
 
-@Serializable
-private data class ExpRecord(
-    val name: String,
-    val uuid: String,
-    val date: String,
-    val erekirAttack: Int,
-    val erekirPvP: Int,
-    val time: Int,
-    val enemyBuildingDestroyed: Int,
-    val buildingsDestroyed: Int,
-    val wave: Int,
-    val multiplier: Double,
-    val score: Int,
-    val totalScore: Double
-)
-
-private val expJson = Json {
-    prettyPrint = true
-    ignoreUnknownKeys = true
-    isLenient = true
-}
-
-// Guards the read-modify-write below: earnEXP now fires one of these per player from a tight
-// gameOver loop, and without serialising them two concurrent writes would each read the file
-// before the other's record landed and the loser's record would be overwritten, not merged.
-private val expJsonMutex = Mutex()
-
-private suspend fun recordExpJson(record: ExpRecord) = expJsonMutex.withLock {
-    val file = rootPath.child("data/exp.json")
-    if (!file.exists()) file.writeString("[]")
-
-    val jsonString = file.readString("UTF-8")
-    val existingRecords = if (jsonString.isBlank() || jsonString == "[]") {
-        listOf()
-    } else {
-        try {
-            expJson.decodeFromString<List<ExpRecord>>(jsonString)
-        } catch (e: Exception) {
-            Log.err("Error parsing exp.json, creating new file", e)
-            listOf()
-        }
-    }
-
-    file.writeString(expJson.encodeToString(existingRecords + record))
-}
-
 fun earnEXP(winner: Team, p: Playerc, target: PlayerData, isConnected: Boolean) {
-    if (!conf.feature.recordStats) return // a passed `vote map` pays through here without a game over
     val oldLevel = target.level
     var result: Int = target.currentExp
     val time = target.currentPlayTime
@@ -1882,25 +1871,6 @@ fun earnEXP(winner: Team, p: Playerc, target: PlayerData, isConnected: Boolean) 
 
         Commands.Exp[target]
         target.currentExp = 0
-
-        // Everything this record needs is read from target/Vars now, on the game thread, and carried
-        // as plain values into the coroutine - the counters below are reset by worldLoad on the next
-        // map, and by the time an off-thread write got around to reading them they might already be.
-        val record = ExpRecord(
-            name = target.name,
-            uuid = target.uuid,
-            date = currentTime(),
-            erekirAttack = erekirAttack,
-            erekirPvP = erekirPvP,
-            time = time,
-            enemyBuildingDestroyed = target.currentUnitDestroyedCount,
-            buildingsDestroyed = target.currentBuildDestroyedCount,
-            wave = Vars.state.wave,
-            multiplier = target.expMultiplier,
-            score = score,
-            totalScore = score * target.expMultiplier
-        )
-        scope.launch { recordExpJson(record) }
     }
 
     if (isConnected && conf.feature.level.levelNotify) target.send(

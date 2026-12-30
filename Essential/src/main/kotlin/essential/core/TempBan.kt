@@ -18,7 +18,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.toLocalDateTime
 import mindustry.Vars
-import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.greater
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.r2dbc.*
 import org.jetbrains.exposed.v1.r2dbc.transactions.suspendTransaction
@@ -30,14 +32,18 @@ import kotlin.time.ExperimentalTime
 object TempBan {
     /**
      * Bans the scheduler still intends to lift. Withdrawing a uuid cancels the posted unban, which is
-     * how a permaban landing between the sweep and its post survives; the unban that does go through
-     * must not wipe the expiry.
-     *
-     * The token is removed by [onUnban], never by the post that triggers it: `PlayerUnbanEvent` is
-     * fired inside `unbanPlayerID`, but its handler launches a coroutine, so a guard that consumed the
-     * token here would drain it before [onUnban] ever read it and the expiry would be wiped.
+     * how a permaban or an extension landing between the sweep and its post survives.
      */
     private val lifting = ConcurrentHashMap.newKeySet<String>()
+
+    /** The ban the scheduler is lifting right now, on the game thread, while PlayerUnbanEvent runs for it. */
+    private var liftingNow: String? = null
+
+    /**
+     * Whether the PlayerUnbanEvent running now is the scheduler's own lift of [uuid]: that one leaves the
+     * expiry in the row for the other servers, any other unban forgets it. Game thread, inside the event.
+     */
+    fun isOwnLift(uuid: String): Boolean = liftingNow == uuid
 
     /**
      * Held while a batch is chosen and while a ban is declared non-expiring. Without it the two
@@ -82,7 +88,7 @@ object TempBan {
         // lifts what is expired in the database AND banned here. The expiry column is left
         // alone: a timestamp in the past already says "over", and clearing it would hide the
         // row from a sibling server that holds its own ban on the same player.
-        val (expired, orphanedExpired) = sweep.withLock {
+        val expired = sweep.withLock {
             val stored = runCatching {
                 suspendTransaction {
                     PlayerTable.select(PlayerTable.uuid)
@@ -95,30 +101,34 @@ object TempBan {
 
             val expired = (stored + orphanedExpired).filter { it in banned }.toSet()
             lifting += expired
-            expired to orphanedExpired
+            // Under the lock, so an extension that falls back to plugin data from here on is not removed with it
+            if (orphanedExpired.any { it in expired }) {
+                expired.forEach { pluginData.data.tempBans.remove(it) }
+                // These are here because the database failed before. If it still does, the bans end all the same
+                runCatching { pluginData.update() }.onFailure { Log.err("Failed to save the temp bans that have ended", it) }
+            }
+            expired
         }
         if (expired.isEmpty()) return
         // Lifting a ban changes game state and fires PlayerUnbanEvent; that belongs on the main thread.
         // A permaban can land between this batch being chosen and the post running, and it withdraws
-        // the token; unbanning anyway would lift the ban that was just made permanent. An unban that
-        // reports nothing to do fires no event, so its token is dropped here or it would strand and
-        // make the next genuine unban look like the scheduler's.
+        // the token; unbanning anyway would lift the ban that was just made permanent.
         Core.app.post {
-            expired.forEach { if (it in lifting && !Vars.netServer.admins.unbanPlayerID(it)) lifting -= it }
-        }
-        if (orphanedExpired.any { it in expired }) {
-            expired.forEach { pluginData.data.tempBans.remove(it) }
-            pluginData.update()
+            for (uuid in expired) {
+                if (!lifting.remove(uuid)) continue
+                liftingNow = uuid
+                try {
+                    Vars.netServer.admins.unbanPlayerID(uuid)
+                } finally {
+                    liftingNow = null
+                }
+            }
         }
     }
 
-    /** Called from the PlayerUnbanEvent handler: a human unban forgets the expiry, the scheduler's does not. */
-    suspend fun onUnban(uuid: String) {
-        if (lifting.remove(uuid)) return
-        clearBanExpire(uuid)
-    }
-
-    suspend fun setBanExpire(uuid: String, expire: LocalDateTime) {
+    suspend fun setBanExpire(uuid: String, expire: LocalDateTime) = sweep.withLock {
+        // A sweep in flight chose this ban by its old expiry
+        lifting -= uuid
         val stored = runCatching {
             val data = findPlayerData(uuid)?.takeIf { !it.temporary } ?: getPlayerData(uuid)
             if (data != null) {
@@ -136,24 +146,61 @@ object TempBan {
             // player, and orphaned() has no way to tell which one is current, so the shorter of
             // the two always wins and can lift a ban early.
             if (pluginData.data.tempBans.remove(uuid) != null) pluginData.update()
-            return
+            return@withLock
         }
         pluginData.data.tempBans[uuid] = expire.toString()
         pluginData.update()
     }
 
-    suspend fun clearBanExpire(uuid: String) = sweep.withLock {
+    suspend fun clearBanExpire(uuid: String) = clearBanExpire(listOf(uuid))
+
+    /** Which stored expiries [clearBanExpire] forgets: those the ban outlived, those still to come, or both. */
+    enum class Expiry { ENDED, RUNNING, ANY }
+
+    /**
+     * Takes the bans of [uuids] back from a sweep that has chosen them and not lifted them yet. Game thread: a new
+     * ban calls it inside its event, as the database work below can start after the sweep's own turn.
+     */
+    fun keep(uuids: Collection<String>) {
+        lifting -= uuids.toSet()
+    }
+
+    /** Forgets the ban expiry of [uuids], as far as it is [which] at [at]. */
+    suspend fun clearBanExpire(
+        uuids: Collection<String>,
+        which: Expiry = Expiry.ANY,
+        at: LocalDateTime = Clock.System.now().toLocalDateTime(systemTimezone)
+    ) = sweep.withLock {
+        fun goes(expire: LocalDateTime?): Boolean = when (which) {
+            Expiry.ANY -> true
+            Expiry.ENDED -> expire != null && expire <= at
+            Expiry.RUNNING -> expire != null && expire > at
+        }
+
+        if (uuids.isEmpty()) return@withLock
         // Whoever calls this has decided the ban is not expiring, so withdraw it from a sweep that is
-        // already in flight. onUnban has consumed the token by the time it reaches here, so this is a
-        // no-op on that path.
-        lifting -= uuid
-        findPlayerData(uuid)?.banExpireDate = null
+        // already in flight.
+        keep(uuids)
+        for (uuid in uuids) {
+            val data = findPlayerData(uuid) ?: continue
+            if (goes(data.banExpireDate)) data.banExpireDate = null
+        }
         runCatching {
             suspendTransaction {
-                PlayerTable.update({ PlayerTable.uuid eq uuid }) { it[banExpireDate] = null }
+                PlayerTable.update({
+                    val named = PlayerTable.uuid inList uuids
+                    when (which) {
+                        Expiry.ANY -> named
+                        Expiry.ENDED -> named and (PlayerTable.banExpireDate lessEq at)
+                        Expiry.RUNNING -> named and (PlayerTable.banExpireDate greater at)
+                    }
+                }) { it[banExpireDate] = null }
             }
-        }.onFailure { Log.err("Failed to clear the temp ban expiry of $uuid in the database", it) }
-        if (pluginData.data.tempBans.remove(uuid) != null) pluginData.update()
+        }.onFailure { Log.err("Failed to clear the temp ban expiry of ${uuids.joinToString()} in the database", it) }
+        val orphans = orphaned()
+        val gone = uuids.filter { it in pluginData.data.tempBans && goes(orphans[it]) }
+        gone.forEach { pluginData.data.tempBans.remove(it) }
+        if (gone.isNotEmpty()) pluginData.update()
     }
 
     private fun orphaned(): Map<String, LocalDateTime> =

@@ -65,6 +65,7 @@ class ConfirmTest {
             loadGame(true)
             done = true
         }
+        beginRound()
         gameOvers = 0
         Events.on(GameOverEvent::class.java, gameOverListener)
     }

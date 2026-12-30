@@ -17,7 +17,9 @@ import essential.common.util.findPlayerData
 import kotlinx.datetime.daysUntil
 import kotlinx.datetime.monthsUntil
 import kotlinx.datetime.toLocalDateTime
+import essential.core.Main
 import essential.core.Main.Companion.scope
+import essential.core.endsRound
 import kotlinx.coroutines.launch
 import ksp.event.Event
 import mindustry.Vars.state
@@ -143,8 +145,13 @@ fun blockBuildEnd(event: BlockBuildEndEvent) {
     }
 }
 
+/** A spectator by permission. A player whose team was destroyed is on [Team.derelict] too, but has played and lost. */
+private fun isWatching(data: PlayerData): Boolean =
+    data.player.team() == Team.derelict && Main.conf.feature.pvp.spector && Permission.check(data, "pvp.spector")
+
 @Event
 fun gameover(event: GameOverEvent) {
+    if (!endsRound(event)) return
     // Calculate PvP contribution points for each player
     if (state.rules.pvp) {
         val teamContributions = mutableMapOf<Team, Int>()
@@ -181,8 +188,12 @@ fun gameover(event: GameOverEvent) {
                 }
             }
 
+            // A draw decides nothing, and someone who only watches takes no part
+            if (event.winner == Team.derelict || isWatching(data)) return@forEach
+
             // Track PvP win streak
             if (event.winner === data.player.team()) {
+                data.status["record.pvp.defeat.streak.current"] = "0"
                 val streak = data.status.getOrDefault("record.pvp.win.streak.current", "0").toInt() + 1
                 data.status["record.pvp.win.streak.current"] = streak.toString()
 
@@ -367,9 +378,6 @@ fun gameover(event: GameOverEvent) {
                     Achievement.FlareOnlyClear.set(data)
                 }
             }
-        } else {
-            // Reset defeat streak on win
-            data.status["record.pvp.defeat.streak.current"] = "0"
         }
     }
 

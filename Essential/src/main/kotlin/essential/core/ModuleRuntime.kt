@@ -14,26 +14,28 @@ import mindustry.mod.Plugin
  * than causing [NoClassDefFoundError] while Essentials is starting.
  */
 object ModuleRuntime {
+    /** [RESTART]: the service reads its file while it starts, into ports, filters and commands a swap would not reach. */
+    private enum class ConfigReload { LIVE, RESTART, NONE }
+
     private data class ServiceDescriptor(
         val id: String,
         val implementationClass: String,
         /**
-         * Whether the service has a config file of its own, re-read through its companion's reloadConf.
-         * The achievements module has none, and asking it for reloadConf logged an error on every
-         * config.yaml change - which the test harness turns into a failure of whichever test is running.
+         * What a reload does with the service's own config file, config_<id>.yaml: [ConfigReload.LIVE] through its
+         * companion's applyConf. Achievements have no file.
          */
-        val reloadsConfig: Boolean = true,
+        val config: ConfigReload,
         val enabled: () -> Boolean,
     )
 
     private val serviceDescriptors = listOf(
-        ServiceDescriptor("bridge", "essential.core.service.bridge.BridgeService") { Main.conf.module.bridge },
-        ServiceDescriptor("chat", "essential.core.service.chat.ChatService") { Main.conf.module.chat },
-        ServiceDescriptor("protect", "essential.core.service.protect.ProtectService") { Main.conf.module.protect },
-        ServiceDescriptor("achievements", "essential.core.service.achievements.AchievementService", reloadsConfig = false) { Main.conf.module.achievement },
-        ServiceDescriptor("contribution", "essential.core.service.contribution.ContributionService") { Main.conf.module.contribution },
-        ServiceDescriptor("discord", "essential.core.service.discord.DiscordService") { Main.conf.module.discord },
-        ServiceDescriptor("web", "essential.core.service.web.WebService") { Main.conf.module.web },
+        ServiceDescriptor("bridge", "essential.core.service.bridge.BridgeService", ConfigReload.RESTART) { Main.conf.module.bridge },
+        ServiceDescriptor("chat", "essential.core.service.chat.ChatService", ConfigReload.LIVE) { Main.conf.module.chat },
+        ServiceDescriptor("protect", "essential.core.service.protect.ProtectService", ConfigReload.RESTART) { Main.conf.module.protect },
+        ServiceDescriptor("achievements", "essential.core.service.achievements.AchievementService", ConfigReload.NONE) { Main.conf.module.achievement },
+        ServiceDescriptor("contribution", "essential.core.service.contribution.ContributionService", ConfigReload.LIVE) { Main.conf.module.contribution },
+        ServiceDescriptor("discord", "essential.core.service.discord.DiscordService", ConfigReload.LIVE) { Main.conf.module.discord },
+        ServiceDescriptor("web", "essential.core.service.web.WebService", ConfigReload.RESTART) { Main.conf.module.web },
     )
 
     private val loadedServices = mutableMapOf<String, Plugin>()
@@ -59,14 +61,24 @@ object ModuleRuntime {
             .forEach { descriptor -> service(descriptor)?.registerClientCommands(handler) }
     }
 
-    fun reloadEnabledConfigurations() {
-        serviceDescriptors
-            .filter { it.reloadsConfig && it.enabled() }
-            .forEach { descriptor -> invokeCompanion(descriptor.implementationClass, "reloadConf") }
+    /**
+     * Applies the config files of the running modules that can take them live, and names the others in the log.
+     * False when a file could not be read: its module keeps the settings it had, and the log says why.
+     */
+    fun reloadEnabledConfigurations(): Boolean {
+        val running = serviceDescriptors.filter { it.enabled() && isLoaded(it.id) }
+        val applied = running.filter { it.config == ConfigReload.LIVE }
+            .map { invokeCompanion(it.implementationClass, "applyConf") == true }
+            .all { it }
+        val waiting = running.filter { it.config == ConfigReload.RESTART }
+        if (waiting.isNotEmpty()) {
+            Log.info("[Config] ${waiting.joinToString { "config_${it.id}.yaml" }}: changes there need a server restart.")
+        }
         // ServerLoadEvent used to be the only caller of scheduleLevelEffects, so an operator who
         // turned the feature on - or turned it off, letting the task cancel itself, and then on
         // again - got nothing at all until the next restart.
         if (Main.conf.feature.level.effect.enabled) scheduleLevelEffects()
+        return applied
     }
 
     fun processPlayerDataLoad(playerData: PlayerData) {

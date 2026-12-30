@@ -87,9 +87,8 @@ class PermaBanTest {
             "permaban should clear the expiry"
         )
 
-        // The token is consumed by TempBan.onUnban, which runs from the PlayerUnbanEvent handler. The
-        // unban command clears the expiry itself before lifting the ban, so driving this through the
-        // command would pass either way: it has to go through the event.
+        // The unban command clears the expiry itself before lifting the ban, so driving this through the
+        // command would pass either way: it has to go through the PlayerUnbanEvent handler.
         serverCommand.handleMessage("tempban $uuid 10 test reason")
         assertTrue(
             waitUntil(10000) { runBlocking { getPlayerData(uuid)?.banExpireDate } != null },

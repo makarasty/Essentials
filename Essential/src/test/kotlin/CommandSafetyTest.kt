@@ -1,5 +1,6 @@
 import PluginTest.Companion.clientCommand
 import PluginTest.Companion.err
+import PluginTest.Companion.drainPostedWork
 import PluginTest.Companion.loadGame
 import PluginTest.Companion.log
 import PluginTest.Companion.newPlayer
@@ -206,6 +207,8 @@ class CommandSafetyTest {
         fun expired() = Clock.System.now().minus(1.minutes).toLocalDateTime(systemTimezone)
         try {
             admins.banPlayerID(uuid)
+            // The ban event drops an expiry already in the past, off this thread: it must be done before one is planted
+            assertTrue(drainPostedWork())
             runBlocking {
                 TempBan.setBanExpire(uuid, expired())
                 TempBan.tick()
@@ -214,6 +217,7 @@ class CommandSafetyTest {
             assertFalse(admins.isIDBanned(uuid), "an expired ban with nothing intervening is still lifted")
 
             admins.banPlayerID(uuid)
+            assertTrue(drainPostedWork())
             runBlocking {
                 TempBan.setBanExpire(uuid, expired())
                 TempBan.tick()

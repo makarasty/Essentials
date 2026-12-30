@@ -67,6 +67,7 @@ class ElectorateTest {
             loadGame(true)
             done = true
         }
+        beginRound()
         Rtv.reset()
         FakeBlockIp.calls.clear()
         // Whoever other tests left online is refused, so every count below is of the players this test made

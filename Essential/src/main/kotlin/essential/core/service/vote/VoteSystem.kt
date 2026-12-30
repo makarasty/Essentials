@@ -5,6 +5,7 @@ import arc.Events
 import arc.files.Fi
 import arc.func.Cons
 import arc.graphics.Color
+import arc.util.Log
 import arc.util.Timer
 import essential.common.*
 import essential.common.database.data.PlayerData
@@ -12,7 +13,6 @@ import essential.common.event.CustomEvents
 import essential.common.permission.Permission
 import essential.common.util.findPlayerData
 import essential.core.Electorate
-import essential.core.earnEXP
 import essential.core.endMap
 import essential.core.ModuleRuntime
 import essential.core.VoteData
@@ -159,6 +159,31 @@ internal fun scheduleRandomOutcome(delaySeconds: Float = VoteTuning.RANDOM_OUTCO
 
     Timer.schedule(task, delaySeconds)
     return task
+}
+
+/**
+ * Replaces the world with the backup in [save] and deletes it. One that does not load leaves a half-read world behind,
+ * so the map being played starts over instead; false says that.
+ */
+private fun restore(save: Fi): Boolean {
+    val mode = Vars.state.rules.mode()
+    val map = Vars.state.map
+    // One reloader for both tries: begin() takes the players out of the world, and only its end() puts them back
+    val reloader = WorldReloader()
+    reloader.begin()
+    val restored = try {
+        SaveIO.load(save)
+        true
+    } catch (e: Exception) {
+        Log.err("Could not load the backup ${save.name()}, restarting the map", e)
+        Vars.world.loadMap(map, map.applyRules(mode))
+        false
+    }
+    Vars.state.rules = Vars.state.map.applyRules(mode)
+    Vars.logic.play()
+    reloader.end()
+    save.delete()
+    return restored
 }
 
 class VoteSystem(val voteData: VoteData) : Timer.Task() {
@@ -429,12 +454,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                             }
                         }
 
-                        VoteType.Map -> {
-                            for (it in players) {
-                                earnEXP(Vars.state.rules.waveTeam, it.player, it, true)
-                            }
-                            endMap(voteData.map)
-                        }
+                        VoteType.Map -> endMap(voteData.map)
 
                         VoteType.GameOver -> {
                             if (!Permission.check(voteData.starter, "vote.pass")) {
@@ -478,22 +498,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                             val savePath: Fi? = findVoteBackSave()
 
                             if (savePath != null && savePath.exists()) {
-                                try {
-                                    val mode = Vars.state.rules.mode()
-                                    val reloader = WorldReloader()
-
-                                    reloader.begin()
-                                    SaveIO.load(savePath)
-
-                                    Vars.state.rules = Vars.state.map.applyRules(mode)
-                                    Vars.logic.play()
-                                    reloader.end()
-
-                                    savePath.delete()
-                                } catch (t: Exception) {
-                                    t.printStackTrace()
-                                }
-                                send("command.vote.back.done")
+                                send(if (restore(savePath)) "command.vote.back.done" else "command.vote.back.failed")
                             } else {
                                 send("command.vote.back.no.file")
                             }

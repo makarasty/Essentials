@@ -5,6 +5,7 @@ import essential.common.database.data.getContributionCount
 import essential.common.database.data.getPlayerContributions
 import essential.common.database.data.createTemporaryPlayerData
 import essential.common.database.data.insertContribution
+import essential.core.beginRound
 import essential.core.service.contribution.gameOver
 import mindustry.game.EventType.GameOverEvent
 import mindustry.game.Team
@@ -24,6 +25,7 @@ class ContributionTest {
             PluginTest.loadGame(true)
             done = true
         }
+        beginRound()
     }
 
     @Test

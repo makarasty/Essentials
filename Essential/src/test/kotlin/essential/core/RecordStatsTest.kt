@@ -76,6 +76,7 @@ class RecordStatsTest {
     }
 
     private fun countsOnlyWhenOn(what: String, moved: () -> Int, action: () -> Unit) {
+        beginRound()
         recordStats(true)
         val before = moved()
         action()
@@ -83,6 +84,7 @@ class RecordStatsTest {
 
         recordStats(false)
         val frozen = stats()
+        beginRound()
         action()
         assertEquals(frozen, stats(), "$what must change no statistics with recordStats off")
     }
@@ -157,7 +159,7 @@ class RecordStatsTest {
         player.team(Team.sharded)
         countsOnlyWhenOn("a passed map vote", { data.exp }) {
             mapStartTime = timeSource.markNow().minus(6.minutes)
-            earnEXP(Team.sharded, player, data, true)
+            endMap()
         }
     }
 

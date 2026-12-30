@@ -1,5 +1,6 @@
 package essential.common.database
 
+import PluginTest.Companion.drainPostedWork
 import PluginTest.Companion.loadGame
 import PluginTest.Companion.pumpApp
 import PluginTest.Companion.stopPlugin
@@ -221,10 +222,12 @@ class SharedMariaDbBanAndPermissionTest {
         val id = uuid("s5exp")
         val admins = Vars.netServer.admins
 
-        pluginData.data.tempBans[id] = past().toString()
-        assertTrue(pluginData.update(), "instance A could not write the temp ban")
         admins.banPlayerID(id)
         bannedHere += id
+        // The ban event drops an expiry already in the past, off this thread: it must be done before one is planted
+        assertTrue(drainPostedWork())
+        pluginData.data.tempBans[id] = past().toString()
+        assertTrue(pluginData.update(), "instance A could not write the temp ban")
 
         // Instance B reads the blob while the ban is still live and holds it.
         val b = assertNotNull(getPluginData(), "instance B could not read plugin_data")
@@ -268,6 +271,8 @@ class SharedMariaDbBanAndPermissionTest {
 
         admins.banPlayerID(id)
         bannedHere += id
+        // The ban event drops an expiry already in the past, off this thread: it must be done before one is planted
+        assertTrue(drainPostedWork())
         TempBan.setBanExpire(id, past())
         assertTrue(admins.isIDBanned(id), "the ban this test is about should be in place")
 
@@ -282,13 +287,12 @@ class SharedMariaDbBanAndPermissionTest {
                 "anyway, and permaban had already reported the ban permanent"
         )
 
-        // The trap in the fix: a uuid the guard skips must have left the set, so that the next genuine
-        // unban is still recorded as one.
+        // The next genuine unban forgets the expiry as well.
         TempBan.setBanExpire(id, past())
-        TempBan.onUnban(id)
+        TempBan.clearBanExpire(id)
         assertNull(
             assertNotNull(getPlayerData(id)).banExpireDate,
-            "a stale token left in the lifting set made the next human unban forget to clear the expiry"
+            "the next human unban must clear the expiry"
         )
     }
 

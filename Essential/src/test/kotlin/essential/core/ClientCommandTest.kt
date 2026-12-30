@@ -67,6 +67,7 @@ class ClientCommandTest {
 
             done = true
         }
+        beginRound()
     }
 
     /**

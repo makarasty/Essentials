@@ -39,6 +39,8 @@ import essential.core.Commands
 import essential.core.CoreConfig
 import essential.core.Main
 import essential.core.OwnedMenus
+import essential.core.Rtv
+import essential.core.beginRound
 import essential.core.dpsBlocks
 import essential.core.dpsTile
 import essential.core.isGlobalMute
@@ -272,6 +274,8 @@ class PluginTest {
             pvpSpecters.clear()
             pvpPlayer.clear()
             pvpConnectPicks.clear()
+            beginRound()
+            Rtv.reset()
             worldEditSelection.clear()
             Commands.charsPlacing.clear()
             // Jobs, not data. The job itself re-checks `isPlayerOnline` after each delay, so the

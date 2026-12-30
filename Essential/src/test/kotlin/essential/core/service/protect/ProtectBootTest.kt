@@ -9,8 +9,10 @@ import essential.common.database.data.getPlayerData
 import essential.common.util.findPlayerData
 import kotlinx.coroutines.runBlocking
 import mindustry.Vars
+import mindustry.core.Platform
 import mindustry.game.EventType
 import mindustry.game.Rules
+import mindustry.net.Net
 import java.net.InetAddress
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -67,6 +69,25 @@ class ProtectBootTest {
         assertEquals(0f, Vars.state.rules.blockDamageMultiplier, "peace did not zero block damage on the round's own rules")
         assertEquals(0f, Vars.state.rules.unitDamageMultiplier, "peace did not zero unit damage on the round's own rules")
         assertEquals(60, pvpCount, "the peace countdown was not started")
+    }
+
+    /** Every read of `platform.net` builds a provider with two selectors and a listener on every tick, for good. */
+    @Test
+    fun a_map_load_opens_no_network_provider() {
+        val platform = Vars.platform
+        var opened = 0
+        Vars.platform = object : Platform {
+            override fun getNet(): Net.NetProvider {
+                opened++
+                return platform.net
+            }
+        }
+        try {
+            Events.fire(EventType.WorldLoadEndEvent())
+        } finally {
+            Vars.platform = platform
+        }
+        assertEquals(0, opened)
     }
 
     @Test

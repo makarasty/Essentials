@@ -11,7 +11,14 @@ import mindustry.mod.Plugin
 class DiscordService : Plugin() {
     companion object {
         var bundle: Bundle = Bundle()
+        @Volatile
         var conf: DiscordConfig = reloadConf()
+
+        /** Everything here reads [conf] when it needs it, so a reload is a swap. Throws, and keeps the old one, on a bad file. */
+        fun applyConf(): Boolean {
+            conf = reloadConf()
+            return true
+        }
 
         fun reloadConf() : DiscordConfig {
             return runBlocking {

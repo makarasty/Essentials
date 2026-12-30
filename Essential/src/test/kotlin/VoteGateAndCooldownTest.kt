@@ -4,6 +4,7 @@ import PluginTest.Companion.leavePlayer
 import PluginTest.Companion.loadGame
 import PluginTest.Companion.newPlayer
 import PluginTest.Companion.setPermission
+import essential.core.beginRound
 import essential.common.isVoting
 import essential.common.nextVoteAvailable
 import essential.common.timeSource
@@ -31,6 +32,7 @@ class VoteGateAndCooldownTest {
             loadGame(true)
             done = true
         }
+        beginRound()
     }
 
     @AfterTest

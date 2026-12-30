@@ -5,6 +5,7 @@ import PluginTest.Companion.loadGame
 import PluginTest.Companion.newPlayer
 import PluginTest.Companion.setPermission
 import arc.util.Time
+import essential.core.beginRound
 import essential.common.database.data.PlayerData
 import essential.common.isVoting
 import essential.core.VoteData
@@ -41,6 +42,7 @@ class VoteElectorateTest {
             loadGame(true)
             done = true
         }
+        beginRound()
     }
 
     @AfterTest

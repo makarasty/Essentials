@@ -40,6 +40,7 @@ import essential.common.timeSource
 import essential.common.service.fileWatchService
 import essential.core.Main
 import essential.core.ui.UiHarness
+import essential.core.beginRound
 import essential.core.buildingBulletDestroy
 import essential.core.connectPacket
 import essential.core.gameOver
@@ -284,6 +285,7 @@ class FeatureTest {
 
             done = true
         }
+        beginRound()
     }
 
     @Test

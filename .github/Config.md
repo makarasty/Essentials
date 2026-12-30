@@ -23,7 +23,7 @@ On every load the plugin compares the file with the current defaults:
 - Missing keys are logged, and the file is rewritten with them added at their default value. The same rewrite happens when the file lacks the plugin's explanatory comments.
 - A rewrite drops unknown keys and your own comments. Before it drops anything, the original is copied to ``<file>.yaml.bak``. An existing backup is never overwritten.
 
-Saving ``config.yaml`` while the server runs reloads it straight away. The ``reload`` console command also reloads it, along with ``permission.yaml``. Edits to ``config_*.yaml`` files, to ``module.*`` and to ``plugin.database`` take effect only after a restart.
+Saving ``config.yaml`` while the server runs reloads it straight away. The ``reload`` console command also reloads it, along with ``permission.yaml`` and, of the modules that are on, ``config_chat.yaml``, ``config_contribution.yaml`` and ``config_discord.yaml``. Edits to ``config_protect.yaml``, ``config_bridge.yaml``, ``config_web.yaml``, to ``module.*`` and to ``plugin.database`` take effect only after a restart.
 
 Groups, permission nodes and per-group chat formats live in ``permission.yaml`` and ``permission_user.yaml`` (in ``config/mods/Essentials/``, not in ``config/``). See [Permission.md](Permission.md).
 
@@ -320,7 +320,7 @@ Kick players whose name matches an entry of the name blacklist. With an empty li
 ### feature.blacklist.regex
 
 Default: ``false``<br>
-Treat each entry as a regular expression that must match the whole name. ``false`` kicks any name that contains the entry as plain text.
+Treat each entry as a regular expression that must match the whole name. An invalid expression is logged and compared as plain text. ``false`` kicks any name that contains the entry as plain text.
 
 ## feature (single keys)
 

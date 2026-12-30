@@ -332,8 +332,15 @@ class Commands {
         }
     }
 
+    /** The next map is picked and loads in seconds, so a map loaded now would be replaced and a vote cut off. */
+    private fun refuseAfterRound(playerData: PlayerData): Boolean {
+        if (isRoundOver) playerData.err("command.rtv.changing")
+        return isRoundOver
+    }
+
     @ClientCommand("changemap", "<name> [gamemode]", "Change the world or game mode immediately.")
     fun changeMap(playerData: PlayerData, arg: Array<out String>) {
+        if (refuseAfterRound(playerData)) return
         val map = findMap(arg[0])
         if (map != null) {
             try {
@@ -343,6 +350,7 @@ class Commands {
                     Vars.state.rules.mode()
                 }
                 confirmed(playerData, "changemap", "command.menu.confirm.changemap", map.plainName(), mode) {
+                    if (refuseAfterRound(playerData)) return@confirmed
                     if (Vars.maps.all().contains(map)) {
                         loadMapNow(map, mode)
                         playerData.send("command.changeMap.done", map.plainName())
@@ -2576,7 +2584,8 @@ class Commands {
         val bundle = Bundle()
         val minute = arg[1].toIntOrNull()
 
-        if (minute == null) {
+        // Zero or less is over before it begins: the sweep would lift the ban within half a minute
+        if (minute == null || minute < 1) {
             Log.warn(bundle["command.tempBan.not.number"])
             return
         }
@@ -2968,6 +2977,8 @@ class Commands {
             playerData.send("command.vote.reset")
             return
         }
+
+        if (refuseAfterRound(playerData)) return
 
         val cooldown = voterCooldown[playerData.uuid]
         if (cooldown != null) {
@@ -3585,13 +3596,13 @@ class Commands {
                 try {
                     Log.info(Bundle()["config.permission.updated"])
                     Main.conf = Main.reloadConf()
-                    ModuleRuntime.reloadEnabledConfigurations()
+                    val modules = ModuleRuntime.reloadEnabledConfigurations()
                     // feature.vote.enabled, enableVotekick and bannedCommands are read once at boot, so
                     // reloading conf alone leaves the handler holding what it was given then. Idempotent:
                     // CommandHandler.register replaces by name and removeCommand is a no-op on an absent
                     // name, so this lands on the same end state whatever the handler started from.
                     Main.syncClientCommands(Vars.netServer.clientCommands)
-                    Log.info(Bundle()["config.reloaded"])
+                    if (modules) Log.info(Bundle()["config.reloaded"])
                 } catch (e: Exception) {
                     Log.err("Failed to reload the plugin configuration, keeping the previous one.", e)
                 }
