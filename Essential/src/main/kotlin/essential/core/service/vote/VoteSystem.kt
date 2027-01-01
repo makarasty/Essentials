@@ -235,7 +235,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         }
 
         // Its team reads that it is dropped before the kick is announced.
-        if (voteData.type == VoteType.Kick) currentVote?.takeIf { it.surrender && !it.over }?.replaced()
+        if (voteData.type == VoteType.Kick) currentVote?.takeIf { it.surrender && !it.over }?.replacedBy(voteData)
 
         voted.add(voteData.starter.player.uuid())
 
@@ -416,11 +416,11 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
             timeSource.markNow().plus(VoteTuning.STARTER_COOLDOWN_MINUTES.minutes)
     }
 
-    /** A kick vote takes this surrender's place. The team may call another once it ends, this caller only later. */
-    private fun replaced() {
+    /** A kick vote takes this surrender's place. The team may call another once it ends; its caller too, unless kicked. */
+    private fun replacedBy(kick: VoteData) {
         players.filter { it.player.team() == voteData.team }.forEach { it.send("command.vote.gg.replaced") }
         teamSurrenderCooldown.remove(voteData.team)
-        failed()
+        if (kick.targetUUID == voteData.starter.uuid) failed()
         cancel()
         isVoting = true // the kick vote that takes the place is running
     }

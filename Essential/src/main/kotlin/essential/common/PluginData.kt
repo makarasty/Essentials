@@ -60,7 +60,7 @@ var nextVoteAvailable : TimeMark = timeSource.markNow()
 /** Remaining vote cooldown per player (UUID -> TimeMark) */
 var voterCooldown = ConcurrentHashMap<String, TimeMark>()
 
-/** When a PvP team may call its next surrender vote, and a player whose last one failed or was replaced. Both end with the map. */
+/** When a PvP team may call its next surrender vote, and a player whose last one failed or met a kick vote on them. Both end with the map. */
 val teamSurrenderCooldown = ConcurrentHashMap<Team, TimeMark>()
 val playerSurrenderCooldown = ConcurrentHashMap<String, TimeMark>()
 

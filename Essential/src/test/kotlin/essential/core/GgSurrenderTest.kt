@@ -14,6 +14,7 @@ import arc.util.CommandHandler
 import essential.common.bundle.Bundle
 import essential.common.command.CommandRegistry
 import essential.common.database.data.PlayerData
+import essential.common.isSurrenderVoting
 import essential.common.isVoting
 import essential.common.nextVoteAvailable
 import essential.common.playerSurrenderCooldown
@@ -394,7 +395,16 @@ class GgSurrenderTest {
         clientCommand.handleMessage(kickOf(blue[1]), blue[0].first)
         assertEquals(Bundle()["command.vote.gg.replaced"], bob.second.lastReceivedMessage)
         assertFalse(gaveUp(2500))
-        assertNotEquals(err("command.vote.coolTime"), answer(bob, "/gg"))
+        assertNotEquals(err("command.vote.coolTime"), answer(ann, "/gg"), "the kick was not about its caller")
+    }
+
+    @Test
+    fun aKickOfATeammateLeavesWhoCalledTheSurrenderFree() = team(4) { members ->
+        val (ann, bob, carl) = members
+        clientCommand.handleMessage("/gg", ann.first)
+        clientCommand.handleMessage(kickOf(carl), bob.first)
+        assertTrue(isVoting && !isSurrenderVoting, "the kick vote took the surrender's place")
+        assertNotEquals(err("command.vote.coolTime"), answer(ann, "/gg"))
     }
 
     @Test
