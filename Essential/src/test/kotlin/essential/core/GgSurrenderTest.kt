@@ -5,15 +5,26 @@ import PluginTest.Companion.err
 import PluginTest.Companion.leavePlayer
 import PluginTest.Companion.loadGame
 import PluginTest.Companion.newPlayer
+import PluginTest.Companion.pumpApp
 import PluginTest.Companion.setPermission
+import PluginTest.Companion.waitUntil
+import arc.Events
+import arc.func.Cons
 import arc.util.CommandHandler
 import essential.common.database.data.PlayerData
 import essential.common.isVoting
 import essential.common.nextVoteAvailable
 import essential.common.timeSource
 import mindustry.Vars
+import mindustry.content.Blocks
+import mindustry.core.Logic
+import mindustry.game.EventType.GameOverEvent
 import mindustry.game.Team
+import mindustry.gen.Call
+import mindustry.gen.Groups
 import mindustry.gen.Player
+import mindustry.ui.Menus
+import mindustry.world.Tile
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -31,6 +42,8 @@ class GgSurrenderTest {
 
     private lateinit var vanilla: CommandHandler
     private var wasPvp = false
+    private var filters = 0
+    private val placed = mutableListOf<Tile>()
 
     @BeforeTest
     fun setup() {
@@ -46,6 +59,10 @@ class GgSurrenderTest {
         Vars.state.rules.pvp = true
         nextVoteAvailable = timeSource.markNow()
         isVoting = false
+        filters = Vars.netServer.admins.chatFilters.size
+        // Teams no test map has, so a surrender takes down nothing another test relies on.
+        if (Vars.state.teams.cores(Team.sharded).isEmpty) core(Team.sharded, 12, 12)
+        core(Team.green, Vars.world.width() - 12, Vars.world.height() - 12)
     }
 
     @AfterTest
@@ -54,16 +71,71 @@ class GgSurrenderTest {
         Vars.state.rules.pvp = wasPvp
         nextVoteAvailable = timeSource.markNow()
         isVoting = false
+        // A vote left running ends at its next tick; one that outlived the test would end the next test's vote.
+        waitUntil(5000) { Vars.netServer.admins.chatFilters.size <= filters }
+        placed.forEach { Call.setTile(it, Blocks.air, Team.derelict, 0) }
+        placed.clear()
+    }
+
+    private fun core(team: Team, x: Int, y: Int) {
+        val tile = Vars.world.tile(x, y)
+        Call.setTile(tile, Blocks.coreShard, team, 0)
+        placed.add(tile)
+    }
+
+    private fun standing(team: Team) = !Vars.state.teams.cores(team).isEmpty
+
+    private fun gaveUp(within: Long = 5000) = waitUntil(within) { !standing(Team.green) }
+
+    /** Who the engine's own end-of-round check names the winner, or null while the round goes on. */
+    private fun engineWinner(): Team? {
+        var winner: Team? = null
+        val listener = Cons<GameOverEvent> { winner = it.winner }
+        val attack = Vars.state.rules.attackMode
+        Events.on(GameOverEvent::class.java, listener)
+        try {
+            Vars.state.rules.attackMode = true // as the PvP game mode sets it
+            Vars.state.gameOver = false
+            Logic::class.java.getDeclaredMethod("checkGameState").apply { isAccessible = true }.invoke(Vars.logic)
+        } finally {
+            Events.remove(GameOverEvent::class.java, listener)
+            Vars.state.rules.attackMode = attack
+            Vars.state.gameOver = false
+            beginRound()
+        }
+        return winner
+    }
+
+    private fun yes(who: Pair<Player, PlayerData>) {
+        Vars.netServer.admins.filterMessage(who.first, "y")
+    }
+
+    /** Runs [block] and returns the id of the confirm menu it opens. */
+    private fun asked(block: () -> Unit): Int {
+        val before = OwnedMenus.allocationCount
+        block()
+        assertTrue(waitUntil(5000) { OwnedMenus.allocationCount > before }, "a confirm menu should open")
+        return OwnedMenus.idsAllocatedAfter(before).single()
+    }
+
+    private fun choose(who: Pair<Player, PlayerData>, menu: Int, option: Int) {
+        Menus.menuChoose(who.first, menu, option)
+        pumpApp()
     }
 
     private fun team(size: Int, group: String = "user", body: (List<Pair<Player, PlayerData>>) -> Unit) {
         val members = (1..size).map { newPlayer() }
         val before = members.map { it.first.team() }
         try {
-            members.forEach { setPermission(it.first, group, false); it.first.team(Team.crux) }
+            members.forEach { setPermission(it.first, group, false); it.first.team(Team.green) }
             body(members)
         } finally {
-            members.forEachIndexed { i, it -> it.first.team(before[i]); leavePlayer(it.first) }
+            members.forEachIndexed { i, it ->
+                if (Groups.player.contains { p -> p === it.first }) {
+                    it.first.team(before[i])
+                    leavePlayer(it.first)
+                }
+            }
         }
     }
 
@@ -87,13 +159,102 @@ class GgSurrenderTest {
     @Test
     fun ggRefusesWhomVoteGgRefuses() = team(1) { members ->
         val alone = members[0]
-        assertEquals(err("command.vote.enough"), answer(alone, "/vote gg"))
-        assertEquals(err("command.vote.enough"), answer(alone, "/gg"))
         // A spectator.
         alone.first.team(Team.derelict)
         assertEquals(err("command.vote.ineligible"), answer(alone, "/vote gg"))
         assertEquals(err("command.vote.ineligible"), answer(alone, "/gg"))
         assertFalse(isVoting)
+    }
+
+    @Test
+    fun aPlayerAloneInTheTeamGivesUpAfterOneConfirmAndTheOtherTeamWins() = team(1) { members ->
+        val alone = members[0]
+        val first = asked { clientCommand.handleMessage("/gg", alone.first) }
+        assertFalse(isVoting)
+        choose(alone, first, 1)
+        assertFalse(gaveUp(2500), "Cancel gives up nothing")
+        assertTrue(nextVoteAvailable.hasPassedNow(), "and starts no cooldown")
+
+        val second = asked { clientCommand.handleMessage("/vote gg", alone.first) }
+        choose(alone, second, 0)
+        assertTrue(gaveUp(), "Yes gives up at once")
+        assertEquals(Team.sharded, engineWinner())
+        assertTrue(waitUntil(3000) { !isVoting })
+
+        core(Team.green, Vars.world.width() - 12, Vars.world.height() - 12)
+        assertEquals(err("command.vote.coolTime"), answer(alone, "/gg"))
+    }
+
+    @Test
+    fun withAThirdTeamOnlyTheOneThatGaveUpLoses() = team(1) { members ->
+        core(Team.blue, Vars.world.width() - 12, 12)
+        choose(members[0], asked { clientCommand.handleMessage("/gg", members[0].first) }, 0)
+        assertTrue(gaveUp())
+        assertTrue(standing(Team.sharded) && standing(Team.blue))
+        assertEquals(null, engineWinner(), "the round goes on")
+    }
+
+    @Test
+    fun aMenuLeftOpenIntoTheNextRoundGivesUpNothing() = team(1) { members ->
+        val menu = asked { clientCommand.handleMessage("/gg", members[0].first) }
+        Vars.state.rules = Vars.state.rules.copy()
+        choose(members[0], menu, 0)
+        assertFalse(isVoting)
+        assertFalse(gaveUp(2500))
+    }
+
+    @Test
+    fun twoVotersMustBothAgree() = team(2) { members ->
+        clientCommand.handleMessage("/gg", members[0].first)
+        assertTrue(isVoting)
+        assertFalse(gaveUp(2500))
+        yes(members[1])
+        assertTrue(gaveUp())
+        assertEquals(Team.sharded, engineWinner())
+    }
+
+    @Test
+    fun threeVotersMustAllAgree() = team(3) { members ->
+        clientCommand.handleMessage("/gg", members[0].first)
+        yes(members[1])
+        assertFalse(gaveUp(2500), "two of three are not enough")
+        yes(members[2])
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun fourVotersNeedTwoAsBefore() = team(4) { members ->
+        clientCommand.handleMessage("/gg", members[0].first)
+        assertFalse(gaveUp(2500))
+        yes(members[1])
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun whenTheThirdOfThreeLeavesTheTwoWhoAgreedCarryIt() = team(3) { members ->
+        clientCommand.handleMessage("/gg", members[0].first)
+        yes(members[1])
+        assertFalse(gaveUp(1500))
+        leavePlayer(members[2].first)
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun aStarterLeftAloneByADisconnectIsAskedBeforeGivingUp() = team(2) { members ->
+        clientCommand.handleMessage("/gg", members[0].first)
+        val menu = asked { leavePlayer(members[1].first) }
+        assertFalse(gaveUp(2500), "the other leaving is no answer")
+        choose(members[0], menu, 0)
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun anAfkTeammateDoesNotCount() = team(2) { members ->
+        members[1].second.afk = true
+        members[1].second.lastInput = null
+        val menu = asked { clientCommand.handleMessage("/gg", members[0].first) }
+        choose(members[0], menu, 0)
+        assertTrue(gaveUp())
     }
 
     @Test

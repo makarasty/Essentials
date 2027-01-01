@@ -19,6 +19,8 @@ data class VoteData(
     // defaultTeam - `kick` and `gg` used to hand-write this and the other five vote types left
     // it as "whoever is on defaultTeam", which is nobody's intent. See VoteSystem.check().
     var team: Team = if (Vars.state.rules.pvp) starter.player.team() else Vars.state.rules.defaultTeam,
+    /** The starter said yes to a confirm menu for giving up alone: a PvP team of one needs no second voice. */
+    var confirmed: Boolean = false,
 )
 
 enum class VoteType {

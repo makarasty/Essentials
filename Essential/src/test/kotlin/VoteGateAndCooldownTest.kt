@@ -55,7 +55,8 @@ class VoteGateAndCooldownTest {
             starter.first.team(Team.crux)
 
             starter.second.lastReceivedMessage = ""
-            clientCommand.handleMessage("/vote gg", starter.first)
+            // Any vote but a surrender, which a team of one may call.
+            clientCommand.handleMessage("/vote draw", starter.first)
 
             assertEquals(
                 err("command.vote.enough"),

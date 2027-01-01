@@ -17,6 +17,7 @@ import essential.core.endMap
 import essential.core.ModuleRuntime
 import essential.core.VoteData
 import essential.core.VoteType
+import essential.core.ui.Confirm
 import mindustry.Vars
 import mindustry.content.Blocks
 import mindustry.content.Fx
@@ -193,6 +194,10 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
     private var isCanceled = false
     private var isPvP = Vars.state.rules.pvp
 
+    /** A PvP team giving up: it decides for itself, whatever its size. */
+    private val surrender = isPvP && voteData.type == VoteType.GameOver
+    private var askedToConfirm = false
+
     /** Uuids of those holding the vote's menu. */
     private val shown = HashSet<String>()
 
@@ -218,7 +223,9 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
 
         voted.add(voteData.starter.player.uuid())
 
-        players.forEach {
+        // A lone player's confirmed surrender passes at the first tick: there is nobody to announce it to.
+        val decided = surrender && voteData.confirmed
+        if (!decided) players.forEach {
             if (isPvP) {
                 if (voteData.team == it.player.team()) {
                     sendMessage(findPlayerData(it.uuid))
@@ -233,7 +240,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         // A vote reset and started again within a second leaves the old one to cancel later: its menus go now, not then.
         currentVote?.hideMenus()
         currentVote = this
-        players.filter { it.uuid != voteData.targetUUID && (!isPvP || it.player.team() == voteData.team) }.forEach {
+        if (!decided) players.filter { it.uuid != voteData.targetUUID && (!isPvP || it.player.team() == voteData.team) }.forEach {
             shown.add(it.uuid)
             val bundle = it.bundle
             Call.followUpMenu(
@@ -344,7 +351,10 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         // Sized from the electorate only: anyone who joined later cannot vote, so counting them would let a
         // raid block a running vote just by joining bots, and would fail ordinary votes too; the same goes
         // for afk players and those BlockIP refuses.
-        val threshold = when (electorate.count()) {
+        val voters = electorate.count()
+        // A surrender by three or fewer takes all of them, and one left takes their Yes to a confirm menu too.
+        if (surrender && voters in 1..3) return if (voters == 1 && !voteData.confirmed) 2 else voters
+        val threshold = when (voters) {
             1 -> 1
             in 2..4 -> 2
             in 5..6 -> 3
@@ -388,7 +398,15 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                 // the PvP reminder used to ask it again for every team member.
                 val need = check()
                 val have = votes()
-                if (count % VoteTuning.REMINDER_INTERVAL_SECONDS == 0) {
+                if (surrender && !voteData.confirmed && !askedToConfirm && electorate.count() == 1 && have == 1) {
+                    // The others left, went afk or spectating: the one left is asked as a lone player is.
+                    askedToConfirm = true
+                    val bundle = voteData.starter.bundle
+                    Confirm.ask(voteData.starter, bundle["command.menu.confirm.title"], bundle["command.menu.confirm.surrender"]) {
+                        voteData.confirmed = true
+                    }
+                }
+                if (count % VoteTuning.REMINDER_INTERVAL_SECONDS == 0 && need > have) {
                     if (isPvP) {
                         Groups.player.forEach {
                             if (it.team() == voteData.team) {

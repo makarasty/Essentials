@@ -2961,6 +2961,11 @@ class Commands {
 
     @ClientCommand("vote", "[kick/map/gg/skip/back/random/draw] [player/amount/world/\"map-name\"] [reason...]", "Start voting")
     fun vote(playerData: PlayerData, arg: Array<out String>) {
+        vote(playerData, arg, confirmedAlone = false)
+    }
+
+    /** [confirmedAlone]: this is the Yes of the menu a PvP player alone in their team gets before giving up. */
+    private fun vote(playerData: PlayerData, arg: Array<out String>, confirmedAlone: Boolean) {
         val coolTime = "command.vote.coolTime"
         val noReason = "command.vote.no.reason"
         val mapNotFound = "command.vote.map.not.exists"
@@ -3016,7 +3021,9 @@ class Commands {
             return
         }
         val eligibleVoters = electorate.count()
-        if (!solo && eligibleVoters <= VoteStartTuning.SMALL_SERVER_VOTERS && !Permission.check(playerData, "vote.admin")) {
+        // A PvP team giving up decides only for itself, so it needs no minimum size (VoteSystem.check).
+        val surrender = arg[0] == "gg" && Vars.state.rules.pvp
+        if (!solo && !surrender && eligibleVoters <= VoteStartTuning.SMALL_SERVER_VOTERS && !Permission.check(playerData, "vote.admin")) {
             playerData.err("command.vote.enough")
             return
         }
@@ -3112,7 +3119,18 @@ class Commands {
             // vote gg
             "gg" -> {
                 if (!Permission.check(playerData, "vote.gg")) return
-                if (nextVoteAvailable.hasPassedNow()) {
+                val alone = surrender && eligibleVoters == 1
+                if (alone && !confirmedAlone && nextVoteAvailable.hasPassedNow()) {
+                    // Nobody to vote with, so one Yes stands in for the vote: a mistyped /gg ends no game.
+                    val round = Vars.state.rules
+                    val team = playerData.player.team()
+                    confirmed(playerData, "vote.gg", "command.menu.confirm.surrender") {
+                        // A menu left open into the next round, or past a team change, gives up nothing.
+                        if (Vars.state.rules === round && playerData.player.team() == team) {
+                            vote(playerData, arg, confirmedAlone = true)
+                        }
+                    }
+                } else if (nextVoteAvailable.hasPassedNow()) {
                     val voteData = VoteData(
                         type = VoteType.GameOver,
                         starter = playerData,
@@ -3120,6 +3138,7 @@ class Commands {
                     if (Vars.state.rules.pvp) {
                         voteData.team = playerData.player.team()
                     }
+                    voteData.confirmed = alone
                     nextVoteAvailable = timeSource.markNow().plus(VoteStartTuning.COOLDOWN_MINUTES.minutes)
                     start(voteData)
                 } else {
