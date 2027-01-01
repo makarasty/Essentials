@@ -130,6 +130,20 @@ class HelpMenuTest {
     }
 
     @Test
+    fun onPvpGgIsListedForAnAdminAsTheSurrenderVoteToo() {
+        val admin = UiHarness.joined("admin")
+        val wasPvp = Vars.state.rules.pvp
+        try {
+            Vars.state.rules.pvp = true
+            press(admin, open(admin), "search", query = "surrender")
+            assertContains(dsl(admin.updates().last()), "run:gg\"")
+        } finally {
+            Vars.state.rules.pvp = wasPvp
+            leavePlayer(admin.player)
+        }
+    }
+
+    @Test
     fun onPvpGgIsListedForAPlayerAsTheSurrenderVote() {
         val player = UiHarness.joined("user")
         val wasPvp = Vars.state.rules.pvp

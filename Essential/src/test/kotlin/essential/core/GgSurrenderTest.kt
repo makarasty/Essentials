@@ -483,9 +483,25 @@ class GgSurrenderTest {
     }
 
     @Test
-    fun whoHoldsGgKeepsTheAdminCommand() = team(4, "admin") { members ->
-        assertNotEquals(err("command.permission.false"), answer(members[0], "/gg"))
-        assertFalse(isVoting, "the confirm menu, not a vote")
+    fun whoHoldsGgCallsTheSurrenderVoteTooAndStillEndsAGameByNamingATeam() = team(4, "admin") { members ->
+        asked { clientCommand.handleMessage("/gg green", members[1].first) }
+        assertFalse(isVoting)
+        clientCommand.handleMessage("/gg", members[0].first)
+        assertTrue(isVoting && isSurrenderVoting, "a bare /gg is the team's vote")
+    }
+
+    @Test
+    fun anAdminAloneGivesUpOnlyTheirOwnTeam() = team(1, "admin") { (alone) ->
+        choose(alone, asked { clientCommand.handleMessage("/gg", alone.first) }, 0)
+        assertTrue(gaveUp())
+        assertEquals(Team.sharded, engineWinner())
+    }
+
+    @Test
+    fun withVotingOffAnAdminIsToldSoAndNoGameEnds() = team(2, "admin") { members ->
+        Vars.netServer.clientCommands = CommandHandler("/")
+        assertEquals(err("command.vote.unavailable"), answer(members[0], "/gg"))
+        assertFalse(isVoting)
     }
 
     @Test

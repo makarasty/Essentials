@@ -111,7 +111,7 @@ holds, vanilla ones included, so granting `a` or `sync` only makes those vanilla
 | `/exp`               | `exp`                 | Edit account exp values.                                                                     | *(none)*       |
 | `/fillitems`         | `fillitems`           | Fill a core with items.                                                                      | admin          |
 | `/fuck`              | `fuck`                | Correct a mistyped command and run it.                                                       | *(none)*       |
-| `/gg`                | `gg`                  | End the game immediately.                                                                    | admin          |
+| `/gg`                | `gg`                  | End the game immediately. On PvP only as `/gg <team>`; a bare `/gg` there is `/vote gg`.     | admin          |
 | `/god`               | `god`                 | Set your unit's health to max.                                                               | admin          |
 | `/ehelp`             | `help`                | Show the commands you can use.                                                               | visitor, user  |
 | `/hub`               | `hub`                 | Create hub server-to-server points.                                                          | admin          |

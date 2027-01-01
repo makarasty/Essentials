@@ -687,17 +687,22 @@ class Commands {
 
     @ClientCommand("gg", "[team]", "Make game over immediately.")
     fun gg(playerData: PlayerData, arg: Array<out String>) {
-        // Reached without the permission too (ksp CommandProcessor): on PvP a bare /gg is a player's
-        // surrender, the same vote as /vote gg.
-        if (!Permission.check(playerData, "gg")) {
+        // On PvP a bare /gg gives up the caller's own team, admins included; ending the game for everybody there
+        // takes a team's name. Reached without the permission too (ksp CommandProcessor).
+        if (Vars.state.rules.pvp && arg.isEmpty()) {
             // Not through /vote's entry in the command handler, though it checks the same: another plugin's gate
             // on that command (BlockIP refuses newcomers there) must not keep a team from giving up its own game.
             val voteOn = Vars.netServer.clientCommands.commandList.any { it.text == CommandRegistry.registered("vote") }
-            if (Vars.state.rules.pvp && arg.isEmpty() && voteOn && Permission.check(playerData, "vote")) {
+            if (voteOn && Permission.check(playerData, "vote")) {
                 vote(playerData, arrayOf("gg"))
             } else {
-                playerData.err("command.permission.false")
+                val admin = Permission.check(playerData, "gg")
+                playerData.err(if (admin) "command.vote.unavailable" else "command.permission.false")
             }
+            return
+        }
+        if (!Permission.check(playerData, "gg")) {
+            playerData.err("command.permission.false")
             return
         }
         val team = if (arg.isEmpty()) Vars.state.rules.waveTeam else selectTeam(arg[0])

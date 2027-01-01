@@ -75,15 +75,17 @@ object HelpMenu {
         val plain = listOf("user", Permission.default).map { owner.copy(uuid = "", permission = it) }
         val declared = CommandRegistry.declaredNames()
         val commands = Vars.netServer.clientCommands.commandList
-        // On PvP a bare /gg is the surrender vote of a player who lacks `gg` (Commands.gg), and is listed as that.
-        val surrenders = Vars.state.rules.pvp && !Permission.check(owner, "gg") &&
+        // On PvP a bare /gg is the surrender vote (Commands.gg) and is listed as that; `gg` adds the team argument.
+        val surrenders = Vars.state.rules.pvp &&
             Permission.check(owner, "vote") && Permission.check(owner, "vote.gg") &&
             commands.any { it.text == CommandRegistry.registered("vote") }
         return commands.mapNotNull { command ->
             val name = CommandRegistry.canonical(command.text)
             val surrender = surrenders && name == "gg"
             if (!surrender && !Permission.check(owner, name)) return@mapNotNull null
-            val key = "command.description." + name.lowercase() + if (surrender) ".surrender" else ""
+            val ends = surrender && Permission.check(owner, name)
+            val variant = if (ends) ".surrender.admin" else if (surrender) ".surrender" else ""
+            val key = "command.description." + name.lowercase() + variant
             val desc = Strings.stripColors(if (bundle.resource.containsKey(key)) bundle[key] else command.description)
             val tab = when {
                 surrender -> "player"
@@ -91,7 +93,7 @@ object HelpMenu {
                 plain.any { runCatching { Permission.check(it, name) }.getOrDefault(false) } -> "player"
                 else -> "admin"
             }
-            Entry(command.text, if (surrender) "" else command.paramText, desc, tab)
+            Entry(command.text, if (surrender && !ends) "" else command.paramText, desc, tab)
         }
     }
 
