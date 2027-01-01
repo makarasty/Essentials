@@ -263,7 +263,7 @@ Commands from a module exist only while that module is built in and enabled. Who
 | `/exp` | &lt;set/hide/add/remove&gt; [values/player] [player] | core | Edit account exp values |
 | `/fillitems` | [team] | core | Fill the core with items. |
 | `/fuck` | [command] | core | Corrects and executes a command with typos |
-| `/gg` | [team] | core | Make game over immediately. Without that permission, on PvP a bare `/gg` is `/vote gg`. A PvP team of any size can give up: a player alone after a confirm, two or three when all agree. |
+| `/gg` | [team] | core | Make game over immediately. Without that permission, on PvP a bare `/gg` is `/vote gg`. A PvP team of any size can give up: a player alone after a confirm, two or three when all agree. It counts everybody of the team who plays, and those BlockIP lets vote must agree among themselves too. |
 | `/god` | [player] | core | Set max player health |
 | `/ehelp` | [page] | core | Show command lists |
 | `/hub` | &lt;parameter&gt; [ip] [parameters...] | core | Create a server to server point. |

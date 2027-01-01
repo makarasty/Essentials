@@ -688,14 +688,14 @@ class Commands {
     @ClientCommand("gg", "[team]", "Make game over immediately.")
     fun gg(playerData: PlayerData, arg: Array<out String>) {
         // Reached without the permission too (ksp CommandProcessor): on PvP a bare /gg is a player's
-        // surrender, run as a typed /vote gg so that every check of that command stands.
+        // surrender, the same vote as /vote gg.
         if (!Permission.check(playerData, "gg")) {
-            val handler = Vars.netServer.clientCommands
-            val voteGg = "${handler.prefix}${CommandRegistry.registered("vote")} gg"
-            // Not valid here means the vote command is switched off.
-            if (!Vars.state.rules.pvp || arg.isNotEmpty() ||
-                handler.handleMessage(voteGg, playerData.player).type != CommandHandler.ResponseType.valid
-            ) {
+            // Not through /vote's entry in the command handler, though it checks the same: another plugin's gate
+            // on that command (BlockIP refuses newcomers there) must not keep a team from giving up its own game.
+            val voteOn = Vars.netServer.clientCommands.commandList.any { it.text == CommandRegistry.registered("vote") }
+            if (Vars.state.rules.pvp && arg.isEmpty() && voteOn && Permission.check(playerData, "vote")) {
+                vote(playerData, arrayOf("gg"))
+            } else {
                 playerData.err("command.permission.false")
             }
             return
@@ -3015,14 +3015,15 @@ class Commands {
         // can be blocked from starting any vote by players elsewhere on the map who were never going to
         // vote in it anyway. The starter is seeded as the first yes, so they have to be able to vote too.
         // A lone player's `vote map` is no vote at all (the solo hatch below loads the map directly).
-        val electorate = Electorate.forVote(playerData.player.team())
+        // A PvP team giving up decides only for itself: it needs no trust and no minimum size (VoteSystem.missing).
+        val surrender = arg[0] == "gg" && Vars.state.rules.pvp
+        val team = playerData.player.team()
+        val electorate = if (surrender) Electorate.forSurrender(team) else Electorate.forVote(team)
         if (!solo && !electorate.castBy(playerData, starts = arg[0] == "kick")) {
             playerData.err("command.vote.ineligible")
             return
         }
         val eligibleVoters = electorate.count()
-        // A PvP team giving up decides only for itself, so it needs no minimum size (VoteSystem.check).
-        val surrender = arg[0] == "gg" && Vars.state.rules.pvp
         if (!solo && !surrender && eligibleVoters <= VoteStartTuning.SMALL_SERVER_VOTERS && !Permission.check(playerData, "vote.admin")) {
             playerData.err("command.vote.enough")
             return
@@ -3138,7 +3139,7 @@ class Commands {
                     if (Vars.state.rules.pvp) {
                         voteData.team = playerData.player.team()
                     }
-                    voteData.confirmed = alone
+                    if (alone) voteData.confirmedBy = playerData.uuid
                     nextVoteAvailable = timeSource.markNow().plus(VoteStartTuning.COOLDOWN_MINUTES.minutes)
                     start(voteData)
                 } else {

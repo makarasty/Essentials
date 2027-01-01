@@ -11,6 +11,7 @@ import PluginTest.Companion.waitUntil
 import arc.Events
 import arc.func.Cons
 import arc.util.CommandHandler
+import essential.common.command.CommandRegistry
 import essential.common.database.data.PlayerData
 import essential.common.isVoting
 import essential.common.nextVoteAvailable
@@ -69,6 +70,7 @@ class GgSurrenderTest {
     fun cleanup() {
         Vars.netServer.clientCommands = vanilla
         Vars.state.rules.pvp = wasPvp
+        BlockIpHook.replacement = null
         nextVoteAvailable = timeSource.markNow()
         isVoting = false
         // A vote left running ends at its next tick; one that outlived the test would end the next test's vote.
@@ -121,6 +123,12 @@ class GgSurrenderTest {
     private fun choose(who: Pair<Player, PlayerData>, menu: Int, option: Int) {
         Menus.menuChoose(who.first, menu, option)
         pumpApp()
+    }
+
+    /** BlockIP's vote rule refuses these, as it does a newcomer or a bot that has not played long enough. */
+    private fun untrusted(who: List<Pair<Player, PlayerData>>) {
+        val refused = who.map { it.second.uuid }.toSet()
+        BlockIpHook.replacement = { uuid, _, _ -> if (uuid in refused) "5 of 10 active min" else null }
     }
 
     private fun team(size: Int, group: String = "user", body: (List<Pair<Player, PlayerData>>) -> Unit) {
@@ -255,6 +263,101 @@ class GgSurrenderTest {
         val menu = asked { clientCommand.handleMessage("/gg", members[0].first) }
         choose(members[0], menu, 0)
         assertTrue(gaveUp())
+    }
+
+    @Test
+    fun newcomersWhoPlayAreAskedBeforeARegularGivesUp() = team(4) { members ->
+        untrusted(members.drop(1))
+        clientCommand.handleMessage("/gg", members[0].first)
+        assertTrue(isVoting, "not alone: three more play in the team")
+        assertFalse(gaveUp(2500))
+        yes(members[1])
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun newcomersCannotGiveAwayARegularsGame() = team(4) { members ->
+        untrusted(members.drop(1))
+        clientCommand.handleMessage("/gg", members[1].first)
+        assertTrue(isVoting, "a newcomer may start")
+        yes(members[2])
+        assertFalse(gaveUp(2500), "two of four, but the regular did not agree")
+        yes(members[0])
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun botsCannotOutvoteTheRealPlayers() = team(6) { members ->
+        untrusted(members.drop(3))
+        clientCommand.handleMessage("/gg", members[3].first)
+        yes(members[4])
+        yes(members[5])
+        assertFalse(gaveUp(2500), "three bots are half the team")
+        yes(members[0])
+        yes(members[1])
+        assertFalse(gaveUp(2500), "two of the three real players")
+        yes(members[2])
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun theRealPlayersNeedNoBotToGiveUp() = team(6) { members ->
+        untrusted(members.drop(3))
+        clientCommand.handleMessage("/gg", members[0].first)
+        yes(members[1])
+        yes(members[2])
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun aLoneNewcomerGivesUp() = team(1) { members ->
+        untrusted(members)
+        choose(members[0], asked { clientCommand.handleMessage("/gg", members[0].first) }, 0)
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun aTeamOfNewcomersGivesUpItsOwnGame() = team(3) { members ->
+        untrusted(members)
+        clientCommand.handleMessage("/gg", members[0].first)
+        yes(members[1])
+        assertFalse(gaveUp(2500))
+        yes(members[2])
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun anotherPluginsGateOnVoteDoesNotStopGg() = team(4) { members ->
+        var refused = false
+        val guarded = CommandHandler("/")
+        guarded.register(CommandRegistry.registered("vote"), "[args...]", "") { _ -> refused = true }
+        Vars.netServer.clientCommands = guarded
+        clientCommand.handleMessage("/gg", members[0].first)
+        assertFalse(refused)
+        assertTrue(isVoting)
+    }
+
+    @Test
+    fun theMenuGoesToTheOneLeftInTheTeamNotToAStarterWhoLeftIt() = team(2) { (ann, bob) ->
+        clientCommand.handleMessage("/gg", ann.first)
+        val menu = asked {
+            ann.first.team(Team.derelict)
+            yes(bob)
+        }
+        choose(ann, menu, 0)
+        assertFalse(gaveUp(2500), "a spectator's Yes gives up nobody's game")
+        choose(bob, menu, 0)
+        assertTrue(gaveUp())
+    }
+
+    @Test
+    fun aYesPressedWhenNoLongerAloneGivesUpNothing() = team(2) { (ann, bob) ->
+        clientCommand.handleMessage("/gg", ann.first)
+        val menu = asked { ann.first.team(Team.derelict) }
+        ann.first.team(Team.green)
+        choose(bob, menu, 0)
+        ann.first.team(Team.derelict)
+        assertFalse(gaveUp(2500))
     }
 
     @Test

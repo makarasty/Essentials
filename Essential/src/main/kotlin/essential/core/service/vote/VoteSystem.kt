@@ -12,6 +12,7 @@ import essential.common.database.data.PlayerData
 import essential.common.event.CustomEvents
 import essential.common.permission.Permission
 import essential.common.util.findPlayerData
+import essential.core.BlockIpHook
 import essential.core.Electorate
 import essential.core.endMap
 import essential.core.ModuleRuntime
@@ -194,9 +195,11 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
     private var isCanceled = false
     private var isPvP = Vars.state.rules.pvp
 
-    /** A PvP team giving up: it decides for itself, whatever its size. */
+    /** A PvP team giving up: it decides for itself, whatever its size and whatever trust its players have. */
     private val surrender = isPvP && voteData.type == VoteType.GameOver
-    private var askedToConfirm = false
+
+    /** Uuids already asked whether to give up alone. */
+    private val asked = HashSet<String>()
 
     /** Uuids of those holding the vote's menu. */
     private val shown = HashSet<String>()
@@ -206,7 +209,9 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
      * the vote started. Without the members fixed, a raid could start a kick and then join bots to answer it,
      * each new connection one more yes, and nothing about a vote that is already running would stop them.
      */
-    private val electorate = Electorate.forVote(voteData.team, fixMembers = true)
+    private val electorate =
+        if (surrender) Electorate.forSurrender(voteData.team, fixMembers = true)
+        else Electorate.forVote(voteData.team, fixMembers = true)
 
     private var chatFilter: Administration.ChatFilter
     private var gameoverEvent: Cons<GameOverEvent>
@@ -224,7 +229,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         voted.add(voteData.starter.player.uuid())
 
         // A lone player's confirmed surrender passes at the first tick: there is nobody to announce it to.
-        val decided = surrender && voteData.confirmed
+        val decided = surrender && voteData.confirmedBy != null
         if (!decided) players.forEach {
             if (isPvP) {
                 if (voteData.team == it.player.team()) {
@@ -351,19 +356,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         // Sized from the electorate only: anyone who joined later cannot vote, so counting them would let a
         // raid block a running vote just by joining bots, and would fail ordinary votes too; the same goes
         // for afk players and those BlockIP refuses.
-        val voters = electorate.count()
-        // A surrender by three or fewer takes all of them, and one left takes their Yes to a confirm menu too.
-        if (surrender && voters in 1..3) return if (voters == 1 && !voteData.confirmed) 2 else voters
-        val threshold = when (voters) {
-            1 -> 1
-            in 2..4 -> 2
-            in 5..6 -> 3
-            7 -> 4
-            in 8..9 -> 5
-            in 10..11 -> 6
-            12 -> 7
-            else -> 8
-        }
+        val threshold = threshold(electorate.count())
         // Ruled in answers/9-2.md: a bare `1 -> 2` above would also block a case that works today.
         // Not the solo `map` vote (Commands.kt's `solo` hatch there bypasses VoteSystem entirely
         // when players.size == 1, straight to a direct Vars.world.loadMap with no threshold involved)
@@ -374,6 +367,54 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         // floor exists to stop one person deciding for others, so where `players` (server-wide)
         // holds nobody else, it has nothing to do.
         return if (players.size == 1) threshold else maxOf(2, threshold)
+    }
+
+    private fun threshold(voters: Int): Int = when (voters) {
+        1 -> 1
+        in 2..4 -> 2
+        in 5..6 -> 3
+        7 -> 4
+        in 8..9 -> 5
+        in 10..11 -> 6
+        12 -> 7
+        else -> 8
+    }
+
+    /** Who of the team plays now, those who joined after the vote started included. */
+    private fun playing(): List<PlayerData> {
+        val everybody = Electorate.forSurrender(voteData.team)
+        return players.filter { everybody.mayVote(it) }
+    }
+
+    /**
+     * Yes votes still wanted. A surrender counts everybody of the team who plays: one alone says yes to a confirm
+     * menu, two or three must all agree, four or more take the usual number. Those BlockIP lets vote must reach
+     * their own such number too, so the yes of newcomers or bots cannot give away a game the others did not agree
+     * to. Only those in the team when the vote started can say yes.
+     */
+    internal fun missing(): Int {
+        if (!surrender) return check() - votes()
+        val playing = playing()
+        if (playing.size <= 1) {
+            val one = playing.firstOrNull()
+            return if (one != null && one.uuid == voteData.confirmedBy) 0 else 1
+        }
+        val byAll = (if (playing.size <= 3) playing.size else threshold(playing.size)) - votes()
+        val trusted = playing.filter { BlockIpHook.allows(it, false) }
+        if (trusted.isEmpty()) return byAll
+        val byTrusted = if (trusted.size <= 3) trusted.size else threshold(trusted.size)
+        return maxOf(byAll, byTrusted - trusted.count { it.uuid in voted })
+    }
+
+    /** Once the others of the team are gone, afk or spectating, the one left is asked as a lone player is. */
+    private fun askTheOneLeft() {
+        val left = playing().singleOrNull() ?: return
+        if (left.uuid == voteData.confirmedBy || !asked.add(left.uuid)) return
+        val bundle = left.bundle
+        Confirm.ask(left, bundle["command.menu.confirm.title"], bundle["command.menu.confirm.surrender"]) {
+            // Pressed later: it counts only while they are still the one of that team who plays.
+            if (playing().singleOrNull()?.uuid == left.uuid) voteData.confirmedBy = left.uuid
+        }
     }
 
     override fun cancel() {
@@ -396,35 +437,27 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
             } else {
                 // Once a tick: each check() asks every voter's eligibility (BlockIP's score included), and
                 // the PvP reminder used to ask it again for every team member.
-                val need = check()
-                val have = votes()
-                if (surrender && !voteData.confirmed && !askedToConfirm && electorate.count() == 1 && have == 1) {
-                    // The others left, went afk or spectating: the one left is asked as a lone player is.
-                    askedToConfirm = true
-                    val bundle = voteData.starter.bundle
-                    Confirm.ask(voteData.starter, bundle["command.menu.confirm.title"], bundle["command.menu.confirm.surrender"]) {
-                        voteData.confirmed = true
-                    }
-                }
-                if (count % VoteTuning.REMINDER_INTERVAL_SECONDS == 0 && need > have) {
+                if (surrender) askTheOneLeft()
+                val missing = missing()
+                if (count % VoteTuning.REMINDER_INTERVAL_SECONDS == 0 && missing > 0) {
                     if (isPvP) {
                         Groups.player.forEach {
                             if (it.team() == voteData.team) {
                                 val data = findPlayerData(it.uuid())
                                 if (data != null && voteData.targetUUID != data.uuid) {
-                                    data.send("command.vote.count", count.toString(), need - have)
+                                    data.send("command.vote.count", count.toString(), missing)
                                 }
                             }
                         }
                     } else {
-                        send("command.vote.count", count.toString(), need - have)
+                        send("command.vote.count", count.toString(), missing)
                         if (voteData.type == VoteType.Kick && Groups.player.find { a -> a.uuid() == voteData.targetUUID } == null) {
                             send("command.vote.kick.target.leave")
                         }
                     }
                 }
                 count--
-                if (need <= have || isAdminVote) {
+                if (missing <= 0 || isAdminVote) {
                     send("command.vote.success")
 
                     val onlinePlayers = players.joinToString(", ") { it.name }
@@ -609,7 +642,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                     }
 
                     this.cancel()
-                } else if ((count == 0 && check() > votes()) || isCanceled) {
+                } else if (count == 0 || isCanceled) {
                     if (isPvP) {
                         players.forEach {
                             if (it.player.team() == voteData.team) {
