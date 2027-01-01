@@ -8,6 +8,7 @@ import essential.common.bundle.Bundle
 import essential.core.ui.HelpMenu
 import essential.core.ui.Sent
 import essential.core.ui.UiHarness
+import mindustry.Vars
 import mindustry.gen.CopyToClipboardCallPacket
 import mindustry.gen.HideMenuBuilderCallPacket
 import mindustry.gen.MenuBuilderCallPacket
@@ -125,6 +126,28 @@ class HelpMenuTest {
         } finally {
             leavePlayer(owner.player)
             leavePlayer(visitor.player)
+        }
+    }
+
+    @Test
+    fun onPvpGgIsListedForAPlayerAsTheSurrenderVote() {
+        val player = UiHarness.joined("user")
+        val wasPvp = Vars.state.rules.pvp
+        try {
+            val surrender = player.data.bundle["command.description.gg.surrender"]
+            Vars.state.rules.pvp = false
+            assertFalse("run:gg\"" in dsl(open(player)))
+            Vars.state.rules.pvp = true
+            val dialog = open(player)
+            assertContains(dsl(dialog), "run:gg\"")
+            press(player, dialog, "search", query = "surrender")
+            assertContains(dsl(player.updates().last()), "run:gg\"")
+            press(player, dialog, "tab:player")
+            assertContains(dsl(player.updates().last()), "run:gg\"")
+            assertTrue(surrender.isNotBlank())
+        } finally {
+            Vars.state.rules.pvp = wasPvp
+            leavePlayer(player.player)
         }
     }
 

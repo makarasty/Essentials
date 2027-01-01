@@ -74,17 +74,24 @@ object HelpMenu {
         // The plain player groups (user and the default one, which holds /login), asked through copies of the viewer's data: Permission keeps the loaded groups private.
         val plain = listOf("user", Permission.default).map { owner.copy(uuid = "", permission = it) }
         val declared = CommandRegistry.declaredNames()
-        return Vars.netServer.clientCommands.commandList.mapNotNull { command ->
+        val commands = Vars.netServer.clientCommands.commandList
+        // On PvP a bare /gg is the surrender vote of a player who lacks `gg` (Commands.gg), and is listed as that.
+        val surrenders = Vars.state.rules.pvp && !Permission.check(owner, "gg") &&
+            Permission.check(owner, "vote") && Permission.check(owner, "vote.gg") &&
+            commands.any { it.text == CommandRegistry.registered("vote") }
+        return commands.mapNotNull { command ->
             val name = CommandRegistry.canonical(command.text)
-            if (!Permission.check(owner, name)) return@mapNotNull null
-            val key = "command.description." + name.lowercase()
+            val surrender = surrenders && name == "gg"
+            if (!surrender && !Permission.check(owner, name)) return@mapNotNull null
+            val key = "command.description." + name.lowercase() + if (surrender) ".surrender" else ""
             val desc = Strings.stripColors(if (bundle.resource.containsKey(key)) bundle[key] else command.description)
             val tab = when {
+                surrender -> "player"
                 name !in declared -> "other"
                 plain.any { runCatching { Permission.check(it, name) }.getOrDefault(false) } -> "player"
                 else -> "admin"
             }
-            Entry(command.text, command.paramText, desc, tab)
+            Entry(command.text, if (surrender) "" else command.paramText, desc, tab)
         }
     }
 

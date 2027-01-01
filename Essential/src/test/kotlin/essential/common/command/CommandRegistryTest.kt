@@ -57,6 +57,10 @@ class CommandRegistryTest {
         assertEquals("/rtv", KeyboardLayout.fix(handler, "/кем"))
         assertEquals("/rtv", KeyboardLayout.fix(handler, "/КЕМ"))
         assertEquals("/pm Bob привіт", KeyboardLayout.fix(handler, ".зь Bob привіт"))
+        assertEquals("/rtv", KeyboardLayout.fix(handler, "/RTV"))
+        assertEquals("/pm Bob Hi", KeyboardLayout.fix(handler, "/Pm Bob Hi"))
+        assertNull(KeyboardLayout.fix(handler, ".Rtv"))
+        assertNull(KeyboardLayout.fix(handler, "/Nope"))
 
         assertNull(KeyboardLayout.fix(handler, ".привіт"))
         assertNull(KeyboardLayout.fix(handler, "/rtv"))

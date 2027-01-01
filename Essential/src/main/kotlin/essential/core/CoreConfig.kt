@@ -286,7 +286,7 @@ data class Command(
     val skip: Skip = Skip(),
     @YamlComment("Rollback command configuration")
     val rollback: Rollback = Rollback(),
-    @YamlComment("Run commands typed in a Cyrillic keyboard layout without switching (/rtv typed as .kem)")
+    @YamlComment("Run commands typed in a Cyrillic keyboard layout without switching (/rtv typed as .kem) or with capital letters (/GG)")
     val layoutFix: Boolean = true,
     @YamlComment("/ws (WorldEdit) settings")
     val worldEdit: WorldEdit = WorldEdit(),

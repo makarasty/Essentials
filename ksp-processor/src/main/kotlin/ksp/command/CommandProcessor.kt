@@ -315,7 +315,7 @@ class CommandProcessor(
                     handler.register<Playerc>(CommandRegistry.resolve(handler, annotation.name), annotation.parameter, annotation.description) { args, player ->
                         val data = findPlayerData(player.uuid())
                         if (data != null) {
-                            if (Permission.check(data, annotation.name)) {
+                            if (Permission.check(data, annotation.name) || annotation.name == "gg") {
                                 command(data, args)
                             } else {
                                 if (annotation.name == "js") {

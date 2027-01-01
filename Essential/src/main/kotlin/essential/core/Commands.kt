@@ -687,6 +687,19 @@ class Commands {
 
     @ClientCommand("gg", "[team]", "Make game over immediately.")
     fun gg(playerData: PlayerData, arg: Array<out String>) {
+        // Reached without the permission too (ksp CommandProcessor): on PvP a bare /gg is a player's
+        // surrender, run as a typed /vote gg so that every check of that command stands.
+        if (!Permission.check(playerData, "gg")) {
+            val handler = Vars.netServer.clientCommands
+            val voteGg = "${handler.prefix}${CommandRegistry.registered("vote")} gg"
+            // Not valid here means the vote command is switched off.
+            if (!Vars.state.rules.pvp || arg.isNotEmpty() ||
+                handler.handleMessage(voteGg, playerData.player).type != CommandHandler.ResponseType.valid
+            ) {
+                playerData.err("command.permission.false")
+            }
+            return
+        }
         val team = if (arg.isEmpty()) Vars.state.rules.waveTeam else selectTeam(arg[0])
         confirmed(playerData, "gg", "command.menu.confirm.gg", team.coloredName()) { Events.fire(GameOverEvent(team)) }
     }

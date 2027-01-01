@@ -27,10 +27,13 @@ object KeyboardLayout {
             else -> return null
         }
         val word = body.takeWhile { it != ' ' }
-        if (word.none { it.lowercaseChar() in toQwerty }) return null
+        val cyrillic = word.any { it.lowercaseChar() in toQwerty }
+        // A phone writes a capital (/GG), and the engine's names are case-sensitive. With the real prefix only:
+        // `.Gg` stays chat.
+        if (!cyrillic && (!message.startsWith(prefix) || word == word.lowercase())) return null
         val fixed = word.map { toQwerty[it.lowercaseChar()] ?: it }.joinToString("")
-        if (handler.commandList.none { it.text.equals(fixed, ignoreCase = true) }) return null
-        return prefix + fixed + body.substring(word.length)
+        val command = handler.commandList.find { it.text.equals(fixed, ignoreCase = true) } ?: return null
+        return prefix + command.text + body.substring(word.length)
     }
 
     fun remember(player: Player, message: String) {
@@ -60,8 +63,9 @@ object KeyboardLayout {
             if (fixed == null) {
                 fallback.handle(player, response)
             } else {
-                handler.handleMessage(fixed, player)
-                null
+                val result = handler.handleMessage(fixed, player)
+                // Missing or extra arguments still get the engine's usage line.
+                if (result.type == ResponseType.valid) null else fallback.handle(player, result)
             }
         }
     }
