@@ -38,6 +38,7 @@ class ChatTranslatorReadersTest {
 
     private val sent = ConcurrentLinkedQueue<Sent>()
     private val dead = mutableSetOf<String>()
+    private var slowMs = 0L
     private lateinit var fake: HttpServer
     private val joined = mutableListOf<Player>()
     private val conf get() = ChatService.conf.translate
@@ -54,6 +55,7 @@ class ChatTranslatorReadersTest {
             val texts = if (service == "google") body.split('&').map { URLDecoder.decode(it.removePrefix("q="), Charsets.UTF_8) }
             else Json.parseToJsonElement(body).jsonArray.map { it.jsonPrimitive.content }
             sent += Sent(service, to, texts)
+            Thread.sleep(slowMs)
             val answer = buildJsonArray {
                 for (text in texts) {
                     val source = if (text.any { it in 'а'..'я' }) "uk" else if (text.any { it in '一'..'鿿' }) "zh-CN" else "en"
@@ -71,6 +73,7 @@ class ChatTranslatorReadersTest {
             }
             ex.close()
         }
+        fake.executor = java.util.concurrent.Executors.newCachedThreadPool()
         fake.start()
         ChatTranslator.googleBase = "http://127.0.0.1:${fake.address.port}"
         ChatTranslator.microsoftBase = ChatTranslator.googleBase
@@ -89,6 +92,7 @@ class ChatTranslatorReadersTest {
         publicSender = null
         joined.forEach(::leavePlayer)
         fake.stop(0)
+        (fake.executor as java.util.concurrent.ExecutorService).shutdownNow()
     }
 
     private fun join(locale: String): Pair<Player, PlayerData> = newPlayer().also { (player, data) ->
@@ -136,6 +140,20 @@ class ChatTranslatorReadersTest {
         say(sender, "where is the core, @Nazar123?")
         settle()
         assertEquals(3, sent.size, "the same phrase again is remembered")
+    }
+
+    @Test
+    fun aSlowServiceIsWaitedForOnceNotPerLanguage() {
+        val (sender, _) = join("en")
+        val readers = listOf("uk_UA", "de", "zh_CN", "es", "tr").map { join(it).second }
+        ChatService.conf.translate.maxLanguages = 5
+        slowMs = 400
+        val started = System.currentTimeMillis()
+        say(sender, "the service is slow today")
+        while (readers.any { it.lastReceivedMessage.isEmpty() } && System.currentTimeMillis() - started < 5_000) settle { readers.all { it.lastReceivedMessage.isNotEmpty() } }
+        val took = System.currentTimeMillis() - started
+        assertTrue(took < 1_600, "five languages took $took ms: two rounds of 400 ms, not five")
+        assertEquals(5, sent.size)
     }
 
     @Test

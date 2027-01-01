@@ -34,6 +34,7 @@ class ChatTranslatorTest {
     @Test
     fun cleanDropsColorsLinksAndIcons() {
         assertEquals("go to core", ChatTranslator.clean("[red]go[] to  core https://example.com/x"))
+        assertEquals("core [left]", ChatTranslator.clean("core [[left]"), "an escaped bracket is one bracket, not two in the translation")
     }
 
     @Test

@@ -7,11 +7,15 @@ import essential.common.players
 import essential.common.util.findPlayerData
 import essential.core.Main.Companion.scope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import mindustry.gen.Player
 import java.io.ByteArrayOutputStream
@@ -238,27 +242,32 @@ object ChatTranslator {
     // The Chrome extension's endpoint: no key, several texts per request, and a detected language for each
     // one. translate_a/single?client=gtx is the better-known one and was already answering 429 in 2026-10.
     // Not a language model, so one player's text in the request cannot steer another's translation.
-    private fun google(asks: List<Ask>, found: MutableMap<Ask, Translation>) {
-        for ((lang, group) in asks.groupBy { it.second }) for (chunk in group.chunked(ChatTuning.TRANSLATE_CHUNK)) {
-            val body = chunk.joinToString("&") { "q=" + URLEncoder.encode(it.first, Charsets.UTF_8) }
-            val url = "$googleBase/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + URLEncoder.encode(lang, Charsets.UTF_8)
-            val items = parseGoogle(post(url, body, "application/x-www-form-urlencoded"), chunk.size)
-            chunk.forEachIndexed { i, ask -> found[ask] = items[i] }
-        }
+    private fun google(asks: List<Ask>, found: MutableMap<Ask, Translation>) = eachLanguage(asks, found) { lang, texts ->
+        val body = texts.joinToString("&") { "q=" + URLEncoder.encode(it, Charsets.UTF_8) }
+        val url = "$googleBase/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + URLEncoder.encode(lang, Charsets.UTF_8)
+        parseGoogle(post(url, body, "application/x-www-form-urlencoded"), texts.size)
     }
 
     // The Edge browser's page translator: no key, several texts per request, a detected language for each.
     // Behind Google because it takes Cyrillic languages typed in Latin letters for some other language and
     // invents a translation ("kak smenit komandu" read as Indonesian), where Google hands the text back.
-    private fun microsoft(asks: List<Ask>, found: MutableMap<Ask, Translation>) {
-        for ((lang, group) in asks.groupBy { it.second }) {
-            val to = microsoftLanguage(lang) ?: continue
-            for (chunk in group.chunked(ChatTuning.TRANSLATE_CHUNK)) {
-                val body = buildJsonArray { chunk.forEach { add(it.first) } }.toString()
-                val items = parseMicrosoft(post("$microsoftBase/translate/translatetext?from=&to=$to", body, "application/json"), chunk.size)
-                chunk.forEachIndexed { i, ask -> found[ask] = items[i] }
-            }
+    private fun microsoft(asks: List<Ask>, found: MutableMap<Ask, Translation>) =
+        eachLanguage(asks.filter { microsoftLanguage(it.second) != null }, found) { lang, texts ->
+            val body = buildJsonArray { texts.forEach { add(it) } }.toString()
+            parseMicrosoft(post("$microsoftBase/translate/translatetext?from=&to=${microsoftLanguage(lang)}", body, "application/json"), texts.size)
         }
+
+    /**
+     * One request per language, all at once: an answer now and then takes seconds, and in turn every reader
+     * would wait for the sum of them. What did arrive is kept when another language's request fails.
+     */
+    private fun eachLanguage(asks: List<Ask>, found: MutableMap<Ask, Translation>, request: (String, List<String>) -> List<Translation>) {
+        val groups = asks.groupBy { it.second }.values.flatMap { it.chunked(ChatTuning.TRANSLATE_CHUNK) }
+        val answers = runBlocking(Dispatchers.IO) {
+            groups.map { group -> async { runCatching { request(group.first().second, group.map { it.first }) } } }.awaitAll()
+        }
+        for ((group, answer) in groups.zip(answers)) found += group.zip(answer.getOrNull().orEmpty())
+        answers.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
     }
 
     private fun groq(model: String, key: String, asks: List<Ask>, found: MutableMap<Ask, Translation>) {
@@ -416,9 +425,12 @@ Answer only with JSON: {"items":[{"id":0,"src":"<ISO 639-1 code of the source la
     /** Line breaks, tabs, every other control or format character and every kind of space. */
     private val unsafe = Regex("""[\p{Cc}\p{Cf}\p{Z}\s]+""")
 
-    /** Color tags, links and the game's icon glyphs (private use area) out; none of them translate. */
+    /**
+     * Color tags, links and the game's icon glyphs (private use area) out; none of them translate. `[[` is how
+     * the game writes one bracket, and the line built later escapes it again.
+     */
     internal fun clean(message: String): String =
-        Strings.stripColors(message).replace(url, " ").filterNot { it in ''..'' }.replace(spaces, " ").trim()
+        Strings.stripColors(message).replace("[[", "[").replace(url, " ").filterNot { it in ''..'' }.replace(spaces, " ").trim()
 
     /**
      * A backend's text made safe to show as one chat line: anything that could break it into several, or
