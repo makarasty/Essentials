@@ -2971,7 +2971,8 @@ class Commands {
         val mapNotFound = "command.vote.map.not.exists"
 
         fun start(voteData: VoteData) {
-            if (!isVoting) {
+            // A kick takes a running surrender vote's place (VoteSystem): a griefer's /gg must not shield them.
+            if (!isVoting || isSurrenderVoting && voteData.type == VoteType.Kick) {
                 isVoting = true
                 if (!ModuleRuntime.startVote(voteData)) {
                     isVoting = false
@@ -2992,13 +2993,19 @@ class Commands {
             isVoting = false
             nextVoteAvailable = timeSource.markNow()
             voterCooldown.clear()
+            teamSurrenderCooldown.clear()
+            playerSurrenderCooldown.clear()
             playerData.send("command.vote.reset")
             return
         }
 
         if (refuseAfterRound(playerData)) return
 
-        val cooldown = voterCooldown[playerData.uuid]
+        // A PvP team giving up decides only for itself: it needs no trust and no minimum size, and has cooldowns of
+        // its own, so that it holds back no other vote (VoteSystem.missing).
+        val surrender = arg[0] == "gg" && Vars.state.rules.pvp
+
+        val cooldown = if (surrender) null else voterCooldown[playerData.uuid]
         if (cooldown != null) {
             if (!cooldown.hasPassedNow()) {
                 playerData.err(coolTime)
@@ -3015,8 +3022,6 @@ class Commands {
         // can be blocked from starting any vote by players elsewhere on the map who were never going to
         // vote in it anyway. The starter is seeded as the first yes, so they have to be able to vote too.
         // A lone player's `vote map` is no vote at all (the solo hatch below loads the map directly).
-        // A PvP team giving up decides only for itself: it needs no trust and no minimum size (VoteSystem.missing).
-        val surrender = arg[0] == "gg" && Vars.state.rules.pvp
         val team = playerData.player.team()
         val electorate = if (surrender) Electorate.forSurrender(team) else Electorate.forVote(team)
         if (!solo && !electorate.castBy(playerData, starts = arg[0] == "kick")) {
@@ -3121,17 +3126,23 @@ class Commands {
             "gg" -> {
                 if (!Permission.check(playerData, "vote.gg")) return
                 val alone = surrender && eligibleVoters == 1
-                if (alone && !confirmedAlone && nextVoteAvailable.hasPassedNow()) {
+                val ready = if (surrender) {
+                    listOfNotNull(teamSurrenderCooldown[team], playerSurrenderCooldown[playerData.uuid]).all { it.hasPassedNow() }
+                } else {
+                    nextVoteAvailable.hasPassedNow()
+                }
+                if (!ready) {
+                    playerData.err(coolTime)
+                } else if (alone && !confirmedAlone) {
                     // Nobody to vote with, so one Yes stands in for the vote: a mistyped /gg ends no game.
                     val round = Vars.state.rules
-                    val team = playerData.player.team()
                     confirmed(playerData, "vote.gg", "command.menu.confirm.surrender") {
                         // A menu left open into the next round, or past a team change, gives up nothing.
                         if (Vars.state.rules === round && playerData.player.team() == team) {
                             vote(playerData, arg, confirmedAlone = true)
                         }
                     }
-                } else if (nextVoteAvailable.hasPassedNow()) {
+                } else {
                     val voteData = VoteData(
                         type = VoteType.GameOver,
                         starter = playerData,
@@ -3140,10 +3151,10 @@ class Commands {
                         voteData.team = playerData.player.team()
                     }
                     if (alone) voteData.confirmedBy = playerData.uuid
-                    nextVoteAvailable = timeSource.markNow().plus(VoteStartTuning.COOLDOWN_MINUTES.minutes)
+                    val next = timeSource.markNow().plus(VoteStartTuning.COOLDOWN_MINUTES.minutes)
+                    // Refused below while another vote runs, and then it costs the team nothing.
+                    if (!surrender) nextVoteAvailable = next else if (!isVoting) teamSurrenderCooldown[team] = next
                     start(voteData)
-                } else {
-                    playerData.err(coolTime)
                 }
             }
 

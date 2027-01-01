@@ -11,6 +11,7 @@ import kotlinx.datetime.TimeZoneContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import mindustry.game.Team
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -58,6 +59,13 @@ var nextVoteAvailable : TimeMark = timeSource.markNow()
 
 /** Remaining vote cooldown per player (UUID -> TimeMark) */
 var voterCooldown = ConcurrentHashMap<String, TimeMark>()
+
+/** When a PvP team may call its next surrender vote, and a player whose last one failed or was replaced. Both end with the map. */
+val teamSurrenderCooldown = ConcurrentHashMap<Team, TimeMark>()
+val playerSurrenderCooldown = ConcurrentHashMap<String, TimeMark>()
+
+/** Whether the vote in progress is a PvP surrender, which a kick vote may replace. */
+var isSurrenderVoting = false
 
 /** Whether a vote is in progress */
 var isVoting = false

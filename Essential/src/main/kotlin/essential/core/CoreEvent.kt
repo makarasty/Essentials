@@ -1355,6 +1355,9 @@ fun worldLoad(event: WorldLoadEvent) {
     // another vote, so the map kept an entry for everyone who has ever voted on this process. Expired
     // ones only - an unexpired cooldown still has time to run and a map change does not pay it off.
     voterCooldown.values.removeIf { it.hasPassedNow() }
+    // A surrender's cooldowns are about the game that was played.
+    teamSurrenderCooldown.clear()
+    playerSurrenderCooldown.clear()
     // Here and not at game over: /changemap and `vote back` replace the map without one, and the contribution
     // module reads this list at game over too, in an order nobody fixes.
     offlinePlayers.clear()

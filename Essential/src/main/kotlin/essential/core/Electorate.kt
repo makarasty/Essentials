@@ -69,18 +69,15 @@ class Electorate(
          */
         fun forVote(team: Team, fixMembers: Boolean = false): Electorate {
             val scope = team.takeIf { Vars.state.rules.pvp }
-            return Electorate(VOTE, scope, if (fixMembers) membersOf(scope) else null)
+            val members = if (fixMembers) players.filter { scope == null || it.player.team() == scope }.mapTo(HashSet()) { it.uuid } else null
+            return Electorate(VOTE, scope, members)
         }
 
         /**
          * A PvP team giving up its own game: everybody of [team] who plays. Trust guards one player against
-         * another; here the ones who would lose the game must all count. [fixMembers] as in [forVote].
+         * another; here the ones who would lose the game must all count, late joiners too.
          */
-        fun forSurrender(team: Team, fixMembers: Boolean = false): Electorate =
-            Electorate(null, team, if (fixMembers) membersOf(team) else null)
-
-        private fun membersOf(team: Team?): Set<String> =
-            players.filter { team == null || it.player.team() == team }.mapTo(HashSet()) { it.uuid }
+        fun forSurrender(team: Team): Electorate = Electorate(null, team)
     }
 }
 

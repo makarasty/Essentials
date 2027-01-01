@@ -11,17 +11,23 @@ import PluginTest.Companion.waitUntil
 import arc.Events
 import arc.func.Cons
 import arc.util.CommandHandler
+import essential.common.bundle.Bundle
 import essential.common.command.CommandRegistry
 import essential.common.database.data.PlayerData
 import essential.common.isVoting
 import essential.common.nextVoteAvailable
+import essential.common.playerSurrenderCooldown
+import essential.common.teamSurrenderCooldown
 import essential.common.timeSource
+import essential.core.ui.UiHarness
 import mindustry.Vars
 import mindustry.content.Blocks
 import mindustry.core.Logic
 import mindustry.game.EventType.GameOverEvent
+import mindustry.game.EventType.WorldLoadEvent
 import mindustry.game.Team
 import mindustry.gen.Call
+import mindustry.gen.FollowUpMenuCallPacket
 import mindustry.gen.Groups
 import mindustry.gen.Player
 import mindustry.ui.Menus
@@ -59,6 +65,8 @@ class GgSurrenderTest {
         wasPvp = Vars.state.rules.pvp
         Vars.state.rules.pvp = true
         nextVoteAvailable = timeSource.markNow()
+        teamSurrenderCooldown.clear()
+        playerSurrenderCooldown.clear()
         isVoting = false
         filters = Vars.netServer.admins.chatFilters.size
         // Teams no test map has, so a surrender takes down nothing another test relies on.
@@ -71,6 +79,8 @@ class GgSurrenderTest {
         Vars.netServer.clientCommands = vanilla
         Vars.state.rules.pvp = wasPvp
         BlockIpHook.replacement = null
+        UiHarness.netServer(false)
+        Vars.netServer.clientCommands = vanilla
         nextVoteAvailable = timeSource.markNow()
         isVoting = false
         // A vote left running ends at its next tick; one that outlived the test would end the next test's vote.
@@ -358,6 +368,93 @@ class GgSurrenderTest {
         choose(bob, menu, 0)
         ann.first.team(Team.derelict)
         assertFalse(gaveUp(2500))
+    }
+
+    private fun kickOf(target: Pair<Player, PlayerData>) = "/vote kick #${target.second.entityId} grief"
+
+    @Test
+    fun aSurrenderHoldsBackNoKickOfWhoCalledIt() = team(5) { members ->
+        val (griefer, kicker) = members
+        clientCommand.handleMessage("/gg", griefer.first)
+        clientCommand.handleMessage(kickOf(griefer), kicker.first)
+        yes(members[2])
+        yes(members[3])
+        assertTrue(waitUntil(5000) { griefer.second.isBanned }, "the kick vote runs and passes")
+        assertTrue(standing(Team.green), "the surrender it replaced is gone")
+        assertEquals(err("command.vote.coolTime"), answer(griefer, "/gg"), "its caller waits")
+        assertNotEquals(err("command.vote.coolTime"), answer(members[2], "/gg"), "the team does not")
+    }
+
+    @Test
+    fun aKickOnAnotherTeamReplacesASurrenderAndSaysSo() = team(6) { members ->
+        val (ann, bob) = members
+        val blue = members.drop(2)
+        blue.forEach { it.first.team(Team.blue) }
+        clientCommand.handleMessage("/gg", ann.first)
+        clientCommand.handleMessage(kickOf(blue[1]), blue[0].first)
+        assertEquals(Bundle()["command.vote.gg.replaced"], bob.second.lastReceivedMessage)
+        assertFalse(gaveUp(2500))
+        assertNotEquals(err("command.vote.coolTime"), answer(bob, "/gg"))
+    }
+
+    @Test
+    fun aFailedSurrenderCoolsDownItsCallerAndItsTeamOnly() = team(4) { members ->
+        val (ann, bob, carl, dan) = members
+        carl.first.team(Team.blue)
+        dan.first.team(Team.blue)
+        setPermission(bob.first, "admin", false) // holds vote.pass, so their "no" ends the vote
+        clientCommand.handleMessage("/gg", ann.first)
+        Vars.netServer.admins.filterMessage(bob.first, "n")
+        assertTrue(waitUntil(5000) { !isVoting })
+        assertEquals(err("command.vote.coolTime"), answer(bob, "/vote gg"), "the team waits")
+        assertNotEquals(err("command.vote.coolTime"), answer(carl, "/gg"), "another team does not")
+        ann.first.team(Team.malis)
+        assertEquals(err("command.vote.coolTime"), answer(ann, "/gg"), "the caller waits in any team")
+    }
+
+    @Test
+    fun aNewMapClearsTheSurrenderCooldowns() = team(1) { (alone) ->
+        choose(alone, asked { clientCommand.handleMessage("/gg", alone.first) }, 0)
+        assertTrue(gaveUp())
+        assertTrue(waitUntil(3000) { !isVoting })
+        Events.fire(WorldLoadEvent())
+        beginRound()
+        alone.first.team(Team.green)
+        core(Team.green, Vars.world.width() - 12, Vars.world.height() - 12)
+        asked { clientCommand.handleMessage("/gg", alone.first) }
+    }
+
+    @Test
+    fun whoJoinsTheTeamLaterIsAskedAndCounted() = team(2) { (ann, bob) ->
+        val carl = UiHarness.joined("user")
+        Vars.netServer.clientCommands = clientCommand
+        try {
+            carl.player.team(Team.blue)
+            clientCommand.handleMessage("/gg", ann.first)
+            carl.player.team(Team.green)
+            yes(bob)
+            assertFalse(gaveUp(2500), "the third counts now")
+            val menu = carl.packets.filterIsInstance<FollowUpMenuCallPacket>().single()
+            Menus.menuChoose(carl.player, menu.menuId, 0)
+            // Only the menu needed a running server: the buildings a surrender takes down have nobody to go to.
+            UiHarness.netServer(false)
+            Vars.netServer.clientCommands = clientCommand
+            assertTrue(gaveUp())
+        } finally {
+            leavePlayer(carl.player)
+        }
+    }
+
+    @Test
+    fun thoseWhoJoinedLaterCannotCarryItWithoutThoseWhoWereThere() = team(5) { members ->
+        val late = members.drop(2)
+        late.forEach { it.first.team(Team.blue) }
+        clientCommand.handleMessage("/gg", members[0].first)
+        late.forEach { it.first.team(Team.green) }
+        late.forEach { yes(it) }
+        assertFalse(gaveUp(2500), "one of the two who were there has not agreed")
+        yes(members[1])
+        assertTrue(gaveUp())
     }
 
     @Test

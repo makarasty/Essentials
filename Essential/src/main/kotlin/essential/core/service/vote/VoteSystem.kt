@@ -210,8 +210,16 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
      * each new connection one more yes, and nothing about a vote that is already running would stop them.
      */
     private val electorate =
-        if (surrender) Electorate.forSurrender(voteData.team, fixMembers = true)
-        else Electorate.forVote(voteData.team, fixMembers = true)
+        if (surrender) Electorate.forSurrender(voteData.team) else Electorate.forVote(voteData.team, fixMembers = true)
+
+    /** Uuids of the team as the vote started, for [missing]. */
+    private val atStart = players.filter { it.player.team() == voteData.team }.mapTo(HashSet()) { it.uuid }
+
+    /** Uuids that were offered the vote's menu, answered or not. */
+    private val offered = HashSet<String>()
+
+    /** Cancelled. The timer may still run a tick it had posted before. */
+    private var over = false
 
     private var chatFilter: Administration.ChatFilter
     private var gameoverEvent: Cons<GameOverEvent>
@@ -225,6 +233,9 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                 playerData.send("command.vote.how")
             }
         }
+
+        // Its team reads that it is dropped before the kick is announced.
+        if (voteData.type == VoteType.Kick) currentVote?.takeIf { it.surrender && !it.over }?.replaced()
 
         voted.add(voteData.starter.player.uuid())
 
@@ -245,14 +256,9 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         // A vote reset and started again within a second leaves the old one to cancel later: its menus go now, not then.
         currentVote?.hideMenus()
         currentVote = this
-        if (!decided) players.filter { it.uuid != voteData.targetUUID && (!isPvP || it.player.team() == voteData.team) }.forEach {
-            shown.add(it.uuid)
-            val bundle = it.bundle
-            Call.followUpMenu(
-                it.player.con(), voteMenuId, bundle["command.vote.menu.title"], startText(it),
-                arrayOf(arrayOf(bundle["command.menu.yes"], bundle["command.menu.no"]))
-            )
-        }
+        isSurrenderVoting = surrender
+        if (!decided) players.filter { it.uuid != voteData.targetUUID && (!isPvP || it.player.team() == voteData.team) }
+            .forEach { offerMenu(it) }
 
         chatFilter = Administration.ChatFilter { player, message ->
             val data = findPlayerData(player.uuid())
@@ -275,6 +281,16 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         Vars.netServer.admins.addChatFilter(chatFilter)
         Events.on(GameOverEvent::class.java, gameoverEvent)
         Events.on(WorldLoadEvent::class.java, worldLoadEvent)
+    }
+
+    private fun offerMenu(data: PlayerData) {
+        offered.add(data.uuid)
+        shown.add(data.uuid)
+        val bundle = data.bundle
+        Call.followUpMenu(
+            data.player.con(), voteMenuId, bundle["command.vote.menu.title"], startText(data),
+            arrayOf(arrayOf(bundle["command.menu.yes"], bundle["command.menu.no"]))
+        )
     }
 
     private fun startText(playerData: PlayerData): String {
@@ -380,17 +396,40 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
         else -> 8
     }
 
-    /** Who of the team plays now, those who joined after the vote started included. */
-    private fun playing(): List<PlayerData> {
-        val everybody = Electorate.forSurrender(voteData.team)
-        return players.filter { everybody.mayVote(it) }
+    /** Who of a surrender's team plays now, those who joined after the vote started included. */
+    private fun playing(): List<PlayerData> = players.filter { electorate.mayVote(it) }
+
+    /** Those who joined the team since the start may vote too: they get the announcement and the menu. */
+    private fun inviteLateJoiners() = playing().filter { it.uuid !in offered && it.uuid !in voted }.forEach {
+        it.send("command.vote.starter", voteData.starter.player.plainName())
+        it.player.sendMessage(startText(it))
+        it.send("command.vote.how")
+        offerMenu(it)
+    }
+
+    private fun needed(voters: Int): Int = if (voters <= 3) voters else threshold(voters)
+
+    /** A surrender that did not pass: its caller waits before calling the next one, whatever team they are in. */
+    private fun failed() {
+        if (!surrender) return
+        playerSurrenderCooldown[voteData.starter.uuid] =
+            timeSource.markNow().plus(VoteTuning.STARTER_COOLDOWN_MINUTES.minutes)
+    }
+
+    /** A kick vote takes this surrender's place. The team may call another once it ends, this caller only later. */
+    private fun replaced() {
+        players.filter { it.player.team() == voteData.team }.forEach { it.send("command.vote.gg.replaced") }
+        teamSurrenderCooldown.remove(voteData.team)
+        failed()
+        cancel()
+        isVoting = true // the kick vote that takes the place is running
     }
 
     /**
      * Yes votes still wanted. A surrender counts everybody of the team who plays: one alone says yes to a confirm
      * menu, two or three must all agree, four or more take the usual number. Those BlockIP lets vote must reach
-     * their own such number too, so the yes of newcomers or bots cannot give away a game the others did not agree
-     * to. Only those in the team when the vote started can say yes.
+     * their own such number too, and so must those who were in the team when the vote started: whoever joins later
+     * may say yes, but neither newcomers nor bots can give away a game the others did not agree to.
      */
     internal fun missing(): Int {
         if (!surrender) return check() - votes()
@@ -399,11 +438,11 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
             val one = playing.firstOrNull()
             return if (one != null && one.uuid == voteData.confirmedBy) 0 else 1
         }
-        val byAll = (if (playing.size <= 3) playing.size else threshold(playing.size)) - votes()
-        val trusted = playing.filter { BlockIpHook.allows(it, false) }
-        if (trusted.isEmpty()) return byAll
-        val byTrusted = if (trusted.size <= 3) trusted.size else threshold(trusted.size)
-        return maxOf(byAll, byTrusted - trusted.count { it.uuid in voted })
+        var missing = needed(playing.size) - votes()
+        for (group in listOf(playing.filter { BlockIpHook.allows(it, false) }, playing.filter { it.uuid in atStart })) {
+            if (group.isNotEmpty()) missing = maxOf(missing, needed(group.size) - group.count { it.uuid in voted })
+        }
+        return missing
     }
 
     /** Once the others of the team are gone, afk or spectating, the one left is asked as a lone player is. */
@@ -418,8 +457,10 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
     }
 
     override fun cancel() {
+        over = true
         isVoting = false
         if (currentVote === this) {
+            isSurrenderVoting = false
             currentVote = null
             hideMenus()
         }
@@ -430,15 +471,18 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
     }
 
     override fun run() {
+        if (over) return
         if (isVoting) {
             if (Groups.player.find { a -> a.uuid() == voteData.starter.uuid } == null) {
                 send("command.vote.canceled.leave")
+                failed()
                 this.cancel()
             } else {
                 // Once a tick: each check() asks every voter's eligibility (BlockIP's score included), and
                 // the PvP reminder used to ask it again for every team member.
                 if (surrender) askTheOneLeft()
                 val missing = missing()
+                if (surrender && missing > 0) inviteLateJoiners()
                 if (count % VoteTuning.REMINDER_INTERVAL_SECONDS == 0 && missing > 0) {
                     if (isPvP) {
                         Groups.player.forEach {
@@ -508,7 +552,8 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                         VoteType.Map -> endMap(voteData.map)
 
                         VoteType.GameOver -> {
-                            if (!Permission.check(voteData.starter, "vote.pass")) {
+                            // A surrender's own cooldown ends with the map; this one would outlast it.
+                            if (!surrender && !Permission.check(voteData.starter, "vote.pass")) {
                                 voterCooldown[voteData.starter.uuid] = timeSource.markNow().plus(VoteTuning.STARTER_COOLDOWN_MINUTES.minutes)
                             }
                             if (isPvP) {
@@ -652,6 +697,7 @@ class VoteSystem(val voteData: VoteData) : Timer.Task() {
                     } else {
                         send("command.vote.failed")
                     }
+                    failed()
                     this.cancel()
                 }
             }
