@@ -46,10 +46,32 @@ class ChatTranslatorTest {
     }
 
     @Test
-    fun cyrillicOnlyIgnoresDigitsAndPunctuation() {
-        assertTrue(ChatTranslator.cyrillicOnly("привіт, 2 хв!"))
-        assertFalse(ChatTranslator.cyrillicOnly("привет gg"))
-        assertFalse(ChatTranslator.cyrillicOnly("你好"))
+    fun cyrillicChatWithSlangOrANameIsStillCyrillic() {
+        assertTrue(ChatTranslator.mostlyCyrillic("привіт, 2 хв!"))
+        assertTrue(ChatTranslator.mostlyCyrillic("gg всем, го rtv"), "sent out, it comes back to Ukrainians as a translation from Bulgarian")
+        assertTrue(ChatTranslator.mostlyCyrillic("Vasya не ламай"))
+        assertFalse(ChatTranslator.mostlyCyrillic("where is the ядро"))
+        assertFalse(ChatTranslator.mostlyCyrillic("你好"))
+        assertFalse(ChatTranslator.mostlyCyrillic("привіт 你好"), "a third script is not something a Cyrillic reader reads")
+        assertFalse(ChatTranslator.mostlyCyrillic("123"))
+    }
+
+    @Test
+    fun onlyAScriptOtherThanLatinTeachesWhatAPlayerReads() {
+        assertFalse(ChatTranslator.ownScript("hello, how are you"), "a Ukrainian who says hello still needs English translated")
+        assertTrue(ChatTranslator.ownScript("你好"))
+        assertTrue(ChatTranslator.ownScript("gg всем"))
+        assertFalse(ChatTranslator.ownScript("where is the ядро"))
+    }
+
+    @Test
+    fun microsoftAnswerKeepsOrderAndLanguagePerText() {
+        // A real answer to two texts in one request, 2027-01-01, sentence lengths left out.
+        val body = """[{"detectedLanguage":{"language":"zh-Hans","score":1.0},"translations":[{"text":"Де ядро?","to":"uk"}]},{"translations":[{"text":"Привіт","to":"uk"}]}]"""
+        assertEquals(listOf(Translation("Де ядро?", "zh-Hans"), Translation("Привіт", "")), ChatTranslator.parseMicrosoft(body, 2))
+        assertFailsWith<Exception> { ChatTranslator.parseMicrosoft(body, 3) }
+        assertFailsWith<Exception> { ChatTranslator.parseMicrosoft("""[{"translations":[]}]""", 1) }
+        assertFailsWith<Exception> { ChatTranslator.parseMicrosoft("""{"error":{"code":400}}""", 1) }
     }
 
     @Test
@@ -78,6 +100,9 @@ class ChatTranslatorTest {
     fun aBackendSourceLanguageIsKeptOnlyWhenKnown() {
         // It is saved in the player's record, so a model cannot write anything it likes there.
         assertEquals("zh", ChatTranslator.sourceLanguage("zh-CN"))
+        assertEquals("zh", ChatTranslator.sourceLanguage("zh-Hans"))
+        assertEquals("he", ChatTranslator.sourceLanguage("iw"), "Google's old code for Hebrew")
+        assertEquals("tl", ChatTranslator.sourceLanguage("fil"))
         assertEquals("uk", ChatTranslator.sourceLanguage("UK"))
         assertEquals("", ChatTranslator.sourceLanguage("uk,en,whatever"))
         assertEquals("", ChatTranslator.sourceLanguage(""))
@@ -208,6 +233,7 @@ class ChatTranslatorTest {
         assertFalse(ChatTranslator.active(TranslateConfig(enabled = true)), "enabled with no backend does nothing")
         assertFalse(ChatTranslator.active(TranslateConfig(google = true, groqKey = "k")), "a backend without enabled does nothing")
         assertTrue(ChatTranslator.active(TranslateConfig(enabled = true, google = true)))
+        assertTrue(ChatTranslator.active(TranslateConfig(enabled = true, microsoft = true)))
         assertTrue(ChatTranslator.active(TranslateConfig(enabled = true, geminiKey = "k")))
     }
 

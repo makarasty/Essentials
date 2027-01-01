@@ -39,6 +39,6 @@ internal object ChatTuning {
     /** Upper bound on `translate.batchMillis`. */
     const val TRANSLATE_MAX_BATCH_MILLIS = 5_000L
 
-    /** Texts in one Google request. */
-    const val TRANSLATE_GOOGLE_CHUNK = 50
+    /** Texts in one Google or Microsoft request. */
+    const val TRANSLATE_CHUNK = 50
 }

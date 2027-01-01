@@ -568,6 +568,7 @@ translate:
   timeoutSeconds: 8
   cooldownSeconds: 300
   google: false
+  microsoft: false
   groqKey: ""
   groqModels: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
   geminiKey: ""
@@ -603,16 +604,18 @@ Treat each line of ``chat_blacklist.txt`` as a regular expression searched anywh
 
 Public chat translated into each reader's language. The message itself goes out at once; a moment later every online player who reads another language gets a separate line with the translation, in the language they picked with ``/lang`` or else their client's. The sender, players who turned it off with ``/tr``, and readers who already understand the message get nothing. Team chat (``/t``), admin chat (``/a``) and private messages are never translated; ``/me`` is. Translation runs off the game thread and never delays chat: a full queue drops its oldest job, a failed backend is skipped for ``cooldownSeconds``, and with every backend down messages simply stay untranslated. Backend failures are logged as warnings.
 
-Backends are tried in this order: Google (``google``), each of ``groqModels`` when ``groqKey`` is set, each of ``geminiModels`` when ``geminiKey`` is set. All have free tiers. The Google endpoint is unofficial and needs no key; Groq and Gemini allow roughly 30 and 15 requests a minute on their free plans, so they are fallbacks for an outage, not a replacement at peak. On the free Gemini tier Google may use the text sent to it for training. All servers on one host share the host's address, and so share Google's limit.
+Backends are tried in this order: Google (``google``), Microsoft (``microsoft``), each of ``groqModels`` when ``groqKey`` is set, each of ``geminiModels`` when ``geminiKey`` is set. Google and Microsoft are unofficial endpoints that need no key and can close without notice, which is why there are two. Groq's free plan is 10 requests a minute and 100 a day per model (2027-01), so a key helps through a short outage and no more. All servers on one host share the host's address, and so share the limits of both keyless services.
 
-Nothing runs while it is off or has no backend: no thread, no request, and chat is handled exactly as without it. To turn it on, set ``enabled``, at least one of ``google``, ``groqKey`` or ``geminiKey``. ``visitor`` and ``user`` hold ``tr`` in a fresh install, so players can turn the lines off for themselves with ``/tr``; an existing ``permission.yaml`` is not rewritten, so add ``tr`` to those groups by hand.
+What leaves the server: the text of a public message, without colours, links, icons and the sender's name, plus the reader's language code. Nothing says who wrote it, but a player's own words may. Google and Microsoft publish no promise for these endpoints, so assume both keep the text. Groq does not keep it by default, but may log it for up to 30 days when it looks into errors or abuse. On the free Gemini tier Google uses it to improve its products, and people may read it.
+
+Nothing runs while it is off or has no backend: no thread, no request, and chat is handled exactly as without it. To turn it on, set ``enabled``, at least one of ``google``, ``microsoft``, ``groqKey`` or ``geminiKey``. ``visitor`` and ``user`` hold ``tr`` in a fresh install, so players can turn the lines off for themselves with ``/tr``; an existing ``permission.yaml`` is not rewritten, so add ``tr`` to those groups by hand.
 
 Each player gets a few translated messages in a burst and then one every six seconds, and one server sends at most 5000 backend requests a UTC day; past either limit messages stay untranslated. A translation is shown as a single line no longer than about twice the original, and is checked against ``chat_blacklist.txt`` like the message itself. Each language model request carries a single player's message, so one player's text cannot change the translation of another's.
 
 ### translate.enabled
 
 Default: ``false``<br>
-Turn chat translation on. Needs a backend too: ``google`` or a key.
+Turn chat translation on. Needs a backend too: ``google``, ``microsoft`` or a key.
 
 ### translate.format
 
@@ -622,7 +625,7 @@ The line a reader sees. ``{player}`` is the sender's name without colours, ``{te
 ### translate.understood
 
 Default: ``["uk", "ru"]``<br>
-Languages whose readers read each other: a message in one of them is not translated for a reader of another. Text written only in Cyrillic is taken as one of these without asking a backend, so with the default a Cyrillic message costs nothing unless someone reading another language is online.
+Languages whose readers read each other: a message in one of them is not translated for a reader of another. Text written mostly in Cyrillic (slang or a name in Latin letters may be mixed in) is taken as one of these without asking a backend, so with the default a Cyrillic message costs nothing unless someone reading another language is online.
 
 ### translate.maxLanguages
 
@@ -642,7 +645,7 @@ Whole messages never translated, case-insensitive, punctuation around them ignor
 ### translate.batchMillis
 
 Default: ``500``<br>
-How long to collect messages before sending them together. For Google one batch is one request per language, however many messages it holds; Groq and Gemini take one request per message.
+How long to collect messages before sending them together. For Google and Microsoft one batch is one request per language, however many messages it holds; Groq and Gemini take one request per message.
 
 ### translate.maxAgeSeconds
 
@@ -668,6 +671,11 @@ How long a backend that failed is skipped. A backend that answers 429 with ``Ret
 
 Default: ``false``<br>
 Use Google Translate through the endpoint its Chrome extension uses. No key, several messages per request, a detected language per message.
+
+### translate.microsoft
+
+Default: ``false``<br>
+Use the translator built into the Edge browser. No key, several messages per request, a detected language per message. Tried after Google, because it mistranslates Ukrainian and Russian typed in Latin letters, which Google leaves alone. It has no Esperanto.
 
 ### translate.groqKey, translate.groqModels
 

@@ -8,7 +8,6 @@ import mindustry.game.EventType
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -32,6 +31,8 @@ class ChatTranslatorOffTest {
             sender.locale = "en"
             reader.locale = "uk_UA"
             val message = "where is the core?"
+            // Another test class of the same JVM may have run the translator already; this one must add nothing.
+            val started = listOf(ChatTranslator.httpStarted, ChatTranslator.workerStarted, ChatTranslator.budget.usedToday)
 
             ChatService.conf.translate.enabled = false
             val before = netServer.chatFormatter.format(sender, message)
@@ -42,9 +43,10 @@ class ChatTranslatorOffTest {
             ChatTranslator.submit(sender, message) // the /me route
 
             assertEquals(before, after, "the line itself is unchanged")
-            assertFalse(ChatTranslator.httpStarted, "no HTTP client, so none of its threads")
-            assertFalse(ChatTranslator.workerStarted, "no worker coroutine")
-            assertEquals(0, ChatTranslator.budget.usedToday, "no request")
+            assertEquals(
+                started, listOf(ChatTranslator.httpStarted, ChatTranslator.workerStarted, ChatTranslator.budget.usedToday),
+                "no HTTP client and none of its threads, no worker coroutine, no request",
+            )
         } finally {
             leavePlayer(sender)
             leavePlayer(reader)

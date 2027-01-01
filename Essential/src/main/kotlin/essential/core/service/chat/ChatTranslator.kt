@@ -54,8 +54,9 @@ object ChatTranslator {
 
     /**
      * Languages a player has written in, so understands: a Ukrainian on an English client would otherwise
-     * get an English line under every Ukrainian message. Saved like [OFF_KEY]; not a number, so the
-     * record-merging code that sums counters skips it.
+     * get an English line under every Ukrainian message. Only writing in a script other than Latin counts
+     * ([ownScript]): "hello" from a Ukrainian must not cost them every later translation from English.
+     * Saved like [OFF_KEY]; not a number, so the record-merging code that sums counters skips it.
      */
     const val READS_KEY = "record.translate.reads"
 
@@ -81,7 +82,11 @@ object ChatTranslator {
     }
     private val http by httpLazy
     private val json = Json { ignoreUnknownKeys = true }
-    private val coolUntil = ConcurrentHashMap<String, Long>()
+    internal val coolUntil = ConcurrentHashMap<String, Long>()
+
+    // The tests point these at a local server, to count requests and to play a dead service.
+    internal var googleBase = "https://clients5.google.com"
+    internal var microsoftBase = "https://edge.microsoft.com"
 
     // Touched by the worker alone, one batch at a time.
     private val cache = object : LinkedHashMap<Ask, Translation>(256, 0.75f, true) {
@@ -110,9 +115,8 @@ object ChatTranslator {
 
     /** On, and with a backend to ask. Anything less costs nothing and sends no chat anywhere. */
     internal fun active(c: TranslateConfig): Boolean =
-        c.enabled && (c.google || c.groqKey.isNotBlank() || c.geminiKey.isNotBlank())
+        c.enabled && (c.google || c.microsoft || c.groqKey.isNotBlank() || c.geminiKey.isNotBlank())
 
-    /** Game thread: a player who left needs no rate state. */
     /** Called on the game thread with a public message that already passed every chat filter. */
     fun submit(sender: Player, message: String) {
         val c = conf
@@ -128,7 +132,7 @@ object ChatTranslator {
     private fun queue(sender: Player, message: String, c: TranslateConfig) {
         val text = clean(message)
         if (!worthTranslating(text, c.minLetters, c.skip)) return
-        val cyrillic = cyrillicOnly(text)
+        val cyrillic = mostlyCyrillic(text)
         val understood = c.understood.map(::base)
         if (cyrillic) learn(sender.uuid(), understood)
 
@@ -157,7 +161,7 @@ object ChatTranslator {
         // round skips readers who already understand it instead of spending a request and a slot on them.
         val first = fresh.associateWith { it.readers.keys.first() }
         val found = translate(fresh.map { it.text to first.getValue(it) }.distinct(), c)
-        val learned = fresh.mapNotNull { job -> found[job.text to first.getValue(job)]?.source?.takeIf { it.isNotBlank() }?.let { job.senderUuid to it } }
+        val learned = fresh.filter { ownScript(it.text) }.mapNotNull { job -> found[job.text to first.getValue(job)]?.source?.takeIf { it.isNotBlank() }?.let { job.senderUuid to it } }
         val second = fresh.flatMap { job ->
             val primary = found[job.text to first.getValue(job)] ?: return@flatMap emptyList()
             val budget = c.maxLanguages - if (worthShowing(job.text, primary, first.getValue(job), understood)) 1 else 0
@@ -226,6 +230,7 @@ object ChatTranslator {
 
     private fun backends(c: TranslateConfig) = buildList<Pair<String, (List<Ask>, MutableMap<Ask, Translation>) -> Unit>> {
         if (c.google) add("google" to ::google)
+        if (c.microsoft) add("microsoft" to ::microsoft)
         if (c.groqKey.isNotBlank()) c.groqModels.forEach { m -> add("groq $m" to { a, f -> groq(m, c.groqKey.trim(), a, f) }) }
         if (c.geminiKey.isNotBlank()) c.geminiModels.forEach { m -> add("gemini $m" to { a, f -> gemini(m, c.geminiKey.trim(), a, f) }) }
     }
@@ -234,11 +239,25 @@ object ChatTranslator {
     // one. translate_a/single?client=gtx is the better-known one and was already answering 429 in 2026-10.
     // Not a language model, so one player's text in the request cannot steer another's translation.
     private fun google(asks: List<Ask>, found: MutableMap<Ask, Translation>) {
-        for ((lang, group) in asks.groupBy { it.second }) for (chunk in group.chunked(ChatTuning.TRANSLATE_GOOGLE_CHUNK)) {
+        for ((lang, group) in asks.groupBy { it.second }) for (chunk in group.chunked(ChatTuning.TRANSLATE_CHUNK)) {
             val body = chunk.joinToString("&") { "q=" + URLEncoder.encode(it.first, Charsets.UTF_8) }
-            val url = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + URLEncoder.encode(lang, Charsets.UTF_8)
+            val url = "$googleBase/translate_a/t?client=dict-chrome-ex&sl=auto&tl=" + URLEncoder.encode(lang, Charsets.UTF_8)
             val items = parseGoogle(post(url, body, "application/x-www-form-urlencoded"), chunk.size)
             chunk.forEachIndexed { i, ask -> found[ask] = items[i] }
+        }
+    }
+
+    // The Edge browser's page translator: no key, several texts per request, a detected language for each.
+    // Behind Google because it takes Cyrillic languages typed in Latin letters for some other language and
+    // invents a translation ("kak smenit komandu" read as Indonesian), where Google hands the text back.
+    private fun microsoft(asks: List<Ask>, found: MutableMap<Ask, Translation>) {
+        for ((lang, group) in asks.groupBy { it.second }) {
+            val to = microsoftLanguage(lang) ?: continue
+            for (chunk in group.chunked(ChatTuning.TRANSLATE_CHUNK)) {
+                val body = buildJsonArray { chunk.forEach { add(it.first) } }.toString()
+                val items = parseMicrosoft(post("$microsoftBase/translate/translatetext?from=&to=$to", body, "application/json"), chunk.size)
+                chunk.forEachIndexed { i, ask -> found[ask] = items[i] }
+            }
         }
     }
 
@@ -420,8 +439,22 @@ Answer only with JSON: {"items":[{"id":0,"src":"<ISO 639-1 code of the source la
         return skip.none { it.equals(bare, ignoreCase = true) }
     }
 
-    internal fun cyrillicOnly(text: String): Boolean =
-        text.codePoints().filter(Character::isLetter).allMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.CYRILLIC }
+    private fun scripts(text: String): Map<Character.UnicodeScript, Int> =
+        text.codePoints().filter(Character::isLetter).toArray().toList().groupingBy { Character.UnicodeScript.of(it) }.eachCount()
+
+    /** Cyrillic with at most as many Latin letters mixed in: "gg всем, го rtv" and "Vasya не ламай" are still Cyrillic chat. */
+    internal fun mostlyCyrillic(text: String): Boolean {
+        val scripts = scripts(text)
+        val cyrillic = scripts[Character.UnicodeScript.CYRILLIC] ?: return false
+        val latin = scripts[Character.UnicodeScript.LATIN] ?: 0
+        return cyrillic >= latin && cyrillic + latin == scripts.values.sum()
+    }
+
+    /** Whether most of the text is in a script nobody types without reading it. */
+    internal fun ownScript(text: String): Boolean {
+        val scripts = scripts(text)
+        return (scripts[Character.UnicodeScript.LATIN] ?: 0) * 2 < scripts.values.sum()
+    }
 
     /**
      * ISO 639-1 codes every backend takes. A client's locale is whatever the client sends, so a code outside
@@ -450,7 +483,14 @@ Answer only with JSON: {"items":[{"id":0,"src":"<ISO 639-1 code of the source la
     }
 
     /** A backend's claim about the source language, kept only when it is a known code: it is saved with the player. */
-    internal fun sourceLanguage(source: String): String = base(source).takeIf { it in LANGUAGES }.orEmpty()
+    internal fun sourceLanguage(source: String): String = targetLanguage(source)?.let(::base).orEmpty()
+
+    /** [targetLanguage]'s code as the Edge translator spells it, or null for the one it does not know. */
+    private fun microsoftLanguage(lang: String): String? = when (lang) {
+        "tl" -> "fil"
+        "eo" -> null
+        else -> lang
+    }
 
     private fun base(lang: String) = lang.substringBefore('-').lowercase()
 
@@ -486,6 +526,17 @@ Answer only with JSON: {"items":[{"id":0,"src":"<ISO 639-1 code of the source la
         return items.map { item ->
             if (item is JsonArray) Translation(item[0].jsonPrimitive.content, item.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty())
             else Translation(item.jsonPrimitive.content, "")
+        }
+    }
+
+    internal fun parseMicrosoft(body: String, expected: Int): List<Translation> {
+        val items = json.parseToJsonElement(body).jsonArray
+        if (items.size != expected) throw IOException("expected $expected translations, got ${items.size}")
+        return items.map { item ->
+            val o = item.jsonObject
+            val text = o["translations"]?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                ?: throw IOException("no translation in ${item.toString().take(200)}")
+            Translation(text, o["detectedLanguage"]?.jsonObject?.get("language")?.jsonPrimitive?.contentOrNull.orEmpty())
         }
     }
 

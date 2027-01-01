@@ -30,7 +30,7 @@ data class TranslateConfig(
     var format: String = "[lightgray]  ↳ {player}: {text}",
     @YamlComment(
         "Languages whose readers understand each other: a message in one of them is not translated",
-        "for a reader of another. Text written only in Cyrillic is taken as one of these without a request.",
+        "for a reader of another. Text written mostly in Cyrillic is taken as one of these without a request.",
     )
     var understood: List<String> = listOf("uk", "ru"),
     @YamlComment(
@@ -60,7 +60,9 @@ data class TranslateConfig(
         "Translation sends nothing anywhere until this or one of the keys below is set.",
     )
     var google: Boolean = false,
-    @YamlComment("Groq API key (console.groq.com, free plan). Empty skips Groq. Tried after Google.")
+    @YamlComment("Use the Edge browser's translator (Microsoft; free, no key, unofficial endpoint). Tried when Google fails.")
+    var microsoft: Boolean = false,
+    @YamlComment("Groq API key (console.groq.com, free plan: about 100 requests a day). Empty skips Groq. Tried after Microsoft.")
     var groqKey: String = "",
     @YamlComment("Groq models, tried in order")
     var groqModels: List<String> = listOf("openai/gpt-oss-20b", "openai/gpt-oss-120b"),
@@ -76,7 +78,7 @@ data class TranslateConfig(
     override fun toString(): String =
         "TranslateConfig(enabled=$enabled, format=$format, understood=$understood, maxLanguages=$maxLanguages, " +
             "minLetters=$minLetters, skip=$skip, batchMillis=$batchMillis, maxAgeSeconds=$maxAgeSeconds, " +
-            "cacheSize=$cacheSize, timeoutSeconds=$timeoutSeconds, cooldownSeconds=$cooldownSeconds, google=$google, " +
+            "cacheSize=$cacheSize, timeoutSeconds=$timeoutSeconds, cooldownSeconds=$cooldownSeconds, google=$google, microsoft=$microsoft, " +
             "groqKey=${mask(groqKey)}, groqModels=$groqModels, geminiKey=${mask(geminiKey)}, geminiModels=$geminiModels)"
 
     private fun mask(key: String) = if (key.isEmpty()) "" else "***"
