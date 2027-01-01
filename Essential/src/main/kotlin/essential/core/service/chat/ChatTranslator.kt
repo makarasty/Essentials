@@ -167,10 +167,12 @@ object ChatTranslator {
         val found = translate(fresh.map { it.text to first.getValue(it) }.distinct(), c)
         val learned = fresh.filter { ownScript(it.text) }.mapNotNull { job -> found[job.text to first.getValue(job)]?.source?.takeIf { it.isNotBlank() }?.let { job.senderUuid to it } }
         val second = fresh.flatMap { job ->
-            val primary = found[job.text to first.getValue(job)] ?: return@flatMap emptyList()
-            val budget = c.maxLanguages - if (worthShowing(job.text, primary, first.getValue(job), understood)) 1 else 0
+            // No answer for the first language (its request failed, or the backend left does not know it) must
+            // not cost the others theirs: they are asked with the source unknown.
+            val primary = found[job.text to first.getValue(job)]
+            val budget = c.maxLanguages - if (primary != null && worthShowing(job.text, primary, first.getValue(job), understood)) 1 else 0
             job.readers.keys.drop(1)
-                .filter { needs(primary.source, it, understood) }
+                .filter { needs(primary?.source.orEmpty(), it, understood) }
                 .take(budget.coerceAtLeast(0))
                 .map { job.text to it }
         }.distinct()
@@ -267,7 +269,9 @@ object ChatTranslator {
             groups.map { group -> async { runCatching { request(group.first().second, group.map { it.first }) } } }.awaitAll()
         }
         for ((group, answer) in groups.zip(answers)) found += group.zip(answer.getOrNull().orEmpty())
-        answers.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+        // The longest wait a backend asked for outranks any other failure of the same round.
+        val failures = answers.mapNotNull { it.exceptionOrNull() }
+        (failures.filterIsInstance<Limited>().maxByOrNull { it.seconds } ?: failures.firstOrNull())?.let { throw it }
     }
 
     private fun groq(model: String, key: String, asks: List<Ask>, found: MutableMap<Ask, Translation>) {

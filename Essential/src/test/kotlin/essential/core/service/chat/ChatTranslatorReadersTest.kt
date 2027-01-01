@@ -39,6 +39,8 @@ class ChatTranslatorReadersTest {
     private val sent = ConcurrentLinkedQueue<Sent>()
     private val dead = mutableSetOf<String>()
     private var slowMs = 0L
+    /** Answers by language: how long Google asks to be left alone, or -1 for a plain failure. */
+    private val refused = mutableMapOf<String, Int>()
     private lateinit var fake: HttpServer
     private val joined = mutableListOf<Player>()
     private val conf get() = ChatService.conf.translate
@@ -66,7 +68,10 @@ class ChatTranslatorReadersTest {
                     }
                 }
             }.toString().toByteArray()
-            if (service in dead) ex.sendResponseHeaders(429, -1)
+            val wait = refused[to].takeIf { service == "google" }
+            if (wait != null && wait > 0) ex.responseHeaders.add("Retry-After", "$wait")
+            if (wait == -1) ex.sendResponseHeaders(500, -1)
+            else if (wait != null || service in dead) ex.sendResponseHeaders(429, -1)
             else {
                 ex.sendResponseHeaders(200, answer.size.toLong())
                 ex.responseBody.write(answer)
@@ -176,6 +181,31 @@ class ChatTranslatorReadersTest {
         settle()
         assertEquals("", reader.lastReceivedMessage)
         assertEquals(4, sent.size, "one failed try, then nothing until the cooldown ends")
+    }
+
+    @Test
+    fun aLanguageTheServiceDoesNotKnowCostsTheOthersNothing() {
+        val (sender, _) = join("en")
+        repeat(2) { join("eo") }
+        val reader = join("uk_UA").second
+        ChatService.conf.translate.google = false // Microsoft alone, and it has no Esperanto
+        say(sender, "most readers here read Esperanto")
+        settle { reader.lastReceivedMessage.isNotEmpty() }
+        assertTrue("<uk> most readers" in reader.lastReceivedMessage)
+        assertEquals(listOf("uk"), sent.map { it.language })
+    }
+
+    @Test
+    fun theLongestWaitAServiceAsksForIsKept() {
+        val (sender, _) = join("en")
+        repeat(2) { join("uk_UA") }
+        join("de")
+        join("zh_CN")
+        refused += mapOf("de" to -1, "zh-CN" to 3600)
+        say(sender, "one language fails, another is told to wait")
+        settle { ChatTranslator.coolUntil.containsKey("google") }
+        val left = ChatTranslator.coolUntil.getValue("google") - System.currentTimeMillis()
+        assertTrue(left > 3_500_000, "google said an hour, left alone for ${left / 1000} s")
     }
 
     @Test
