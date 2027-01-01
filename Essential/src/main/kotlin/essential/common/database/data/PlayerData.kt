@@ -8,6 +8,7 @@ import essential.common.database.table.AchievementTable
 import essential.common.database.table.ContributionTable
 import essential.common.database.table.PlayerTable
 import essential.common.database.thisServerId
+import essential.common.permission.Permission
 import essential.common.playerNumber
 import essential.common.systemTimezone
 import essential.core.Commands
@@ -211,6 +212,14 @@ data class PlayerData(
         effectColor = effectColor?.fitTo(PlayerTable.effectColor)
         statusData = statusJson.encodeToString(status.filterKeys { it.startsWith(RECORD_PREFIX) })
         val base = dbSnapshot
+        // A save that makes the group plain empties the admin trust in the same UPDATE, whatever this copy
+        // last saw of it: the revoke's own write can fail unseen, and a demotion must not land without it.
+        if (base != null && base.permission != permission && Permission.hasGroup(permission) &&
+            !Permission.privileged(uuid, permission)
+        ) {
+            adminTrust = null
+            base.adminTrust = "" // anything but null, so that the save sends the column
+        }
         if (base?.isConnected == true && !isConnected) {
             // A leave releases the claim only if it is still this server's: another server's join may
             // have claimed the row since, and clearing that would hide its session from the fleet. A

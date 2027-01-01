@@ -15,13 +15,16 @@ import essential.common.PermissionTuning
 import essential.common.bundle.Bundle
 import essential.common.command.CommandRegistry
 import essential.common.database.data.PlayerData
+import essential.common.database.data.inBanTable
 import essential.common.database.table.PlayerTable
 import essential.common.database.thisServerId
 import essential.common.onGameThread
 import essential.common.players
 import essential.common.util.findPlayerData
 import essential.common.rootPath
+import essential.core.Main.Companion.conf
 import essential.core.Main.Companion.scope
+import essential.core.TempBan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -420,12 +423,24 @@ object Permission {
     fun boundDevice(uuid: String): String? = Core.settings?.getString(deviceKey(uuid), null)?.takeIf { it.isNotEmpty() }
 
     private fun bindLocal(uuid: String, usid: String) {
+        // Remembered for the device being replaced; [recognise] sets it again for the session it passes.
+        recognisedIp.remove(uuid)
         val settings = Core.settings ?: return
         settings.put(deviceKey(uuid), usid)
         settings.forceSave()
     }
 
+    /** A session recognised by its bound device: from [ip], [at] that time, while the row held [trusted], expired or not. */
+    internal data class Recognised(val ip: String, val at: Long, val trusted: List<String>)
+
+    /**
+     * uuid to its last such session here, for [standing]: that IP need not be a trusted one. In memory; gone
+     * wherever the binding or the trust is revoked.
+     */
+    internal val recognisedIp = ConcurrentHashMap<String, Recognised>()
+
     private fun unbindLocal(uuid: String) {
+        recognisedIp.remove(uuid)
         val settings = Core.settings ?: return
         if (settings.has(deviceKey(uuid))) {
             settings.remove(deviceKey(uuid))
@@ -546,8 +561,9 @@ object Permission {
     /**
      * The only writer of admin_trust outside [applyOffline]'s batch: [trust] on [data] and on the snapshot
      * of the row this server last saw, and that one column of [uuid]'s row. The ordinary row save diffs
-     * against the snapshot, so it never carries trust - and a save from a copy loaded before another
-     * server's demotion cannot write the cleared trust back. Skips the write when [data] and its snapshot
+     * against the snapshot, so it never carries a trust value - and a save from a copy loaded before another
+     * server's demotion cannot write the cleared trust back; it does empty the column along with a plain
+     * group ([PlayerData.update]). Skips the write when [data] and its snapshot
      * already hold [trust] (every plain setperm revokes). Completes with whether the row holds it;
      * temporary [data] writes nothing and answers false.
      */
@@ -573,14 +589,21 @@ object Permission {
     fun recognise(data: PlayerData) {
         val uuid = data.uuid
         val usid = sessionUsid(data.player) ?: return
-        if (data.temporary || !privileged(uuid, data.permission)) return
         val ip = data.player.ip()
+        // Another device at the remembered address: who is behind that address is no longer known. Before
+        // the data is looked at, as a session whose row could not be read is just as unknown.
+        if (boundDevice(uuid) != usid && recognisedIp[uuid]?.ip == ip) recognisedIp.remove(uuid)
+        if (data.temporary || !privileged(uuid, data.permission)) return
         val now = System.currentTimeMillis()
         val trusted = AdminTrust.read(data.adminTrust, now).find { it.ip == ip }
         when {
             boundDevice(uuid) == usid -> if (trusted != null) storeTrust(uuid, data, AdminTrust.with(data.adminTrust, ip, trusted.by, now))
             trusted != null -> grant(uuid, usid, ip, trusted.by, data)
             else -> Log.warn("${data.player.plainName()} $uuid joined from an unrecognised device and IP ($ip); plays as an ordinary player until confirmed with Discord admin add or setperm while online")
+        }
+        // A held-back session fails this, so an impostor's IP is never remembered.
+        if (boundDevice(uuid) == usid) {
+            recognisedIp[uuid] = Recognised(ip, now, AdminTrust.ips(data.adminTrust))
         }
     }
 
@@ -766,12 +789,19 @@ object Permission {
             return CompletableFuture.failedFuture(IllegalStateException("permission_user.yaml does not parse: ${userFileProblem()}"))
         }
         Log.info("[Permission] $uuid set to $group on the shared row (Discord)")
+        val plain = !privileged(uuid, group)
         return scope.future {
             val stored = suspendTransaction {
                 PlayerTable.select(PlayerTable.permission).where { PlayerTable.uuid eq uuid }.firstOrNull()?.get(PlayerTable.permission)
             } ?: return@future false
             if (!(keepAdminLevel && isAdminGroup(stored))) {
-                suspendTransaction { PlayerTable.update({ PlayerTable.uuid eq uuid }) { it[PlayerTable.permission] = group } }
+                suspendTransaction {
+                    PlayerTable.update({ PlayerTable.uuid eq uuid }) {
+                        it[PlayerTable.permission] = group
+                        // In the same statement: [revoke]'s own write can fail with nobody told.
+                        if (plain) it[PlayerTable.adminTrust] = null
+                    }
+                }
                 // The row holds what this server set: a refresh must not take it for a change made elsewhere.
                 here?.dbSnapshot?.permission = group
             }
@@ -805,6 +835,41 @@ object Permission {
         }
     }
 
+    /**
+     * What a session of [uuid] from [ip] may do in a game that runs without this plugin (MindustryModes'
+     * matches, which reach this by name). `admin`: an admin-level group, from the file entry or else the row,
+     * and an [ip] the row trusts, or the one recognised here within a day. `muted`: the row's. `banned`: what a join
+     * here would turn away. Reads only, and a failed read is an error, never a "no". Game thread; the read
+     * runs on IO.
+     */
+    fun standing(uuid: String, ip: String?): CompletableFuture<Map<String, Boolean>> {
+        val entryGroup = user?.get(uuid)?.group
+        val adminGroups = main.filterValues { it.admin == true }.keys
+        val seen = recognisedIp[uuid]?.takeIf { it.ip == ip }
+        return scope.future {
+            val row = suspendTransaction {
+                PlayerTable.select(
+                    PlayerTable.permission, PlayerTable.adminTrust, PlayerTable.chatMuted, PlayerTable.banExpireDate
+                ).where { PlayerTable.uuid eq uuid }.firstOrNull()
+            }
+            val now = System.currentTimeMillis()
+            val stored = row?.get(PlayerTable.adminTrust)
+            val trusted = AdminTrust.read(stored, now).map { it.ip }
+            val held = AdminTrust.ips(stored)
+            // Every revoke empties the row's trust, one made on another server included, which this server's
+            // memory never hears of: a confirm after it leaves none of the addresses trusted back then.
+            val admin = row != null && !ip.isNullOrBlank() && (entryGroup ?: row[PlayerTable.permission]) in adminGroups &&
+                (ip in trusted || (seen != null && now - seen.at < PermissionTuning.RECOGNISED_IP_TTL_MS &&
+                    seen.trusted.any { it in held }))
+            mapOf(
+                "admin" to admin,
+                "muted" to (row?.get(PlayerTable.chatMuted) == true),
+                "banned" to (TempBan.running(row?.get(PlayerTable.banExpireDate)) ||
+                    (conf.ban.useDatabase && inBanTable(uuid, ip)))
+            )
+        }
+    }
+
     /** At server load: [dropTofuBindings] once, then [refresh] every [PermissionTuning.REFRESH_SECONDS]. */
     fun start() {
         dropTofuBindings()
@@ -822,6 +887,7 @@ object Permission {
         if (settings.getBool(TRUST_RESET_KEY, false)) return
         val bindings = settings.keys().filter { it.startsWith(DEVICE_KEY_PREFIX) }
         bindings.forEach(settings::remove)
+        recognisedIp.clear()
         val admins = Vars.netServer?.admins
         val flagged = admins?.getAdmins()?.map { it.id }?.toList().orEmpty()
         flagged.forEach { admins?.unAdminPlayer(it) }

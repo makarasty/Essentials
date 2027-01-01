@@ -113,21 +113,29 @@ suspend fun checkPlayerBanned(uuid: String, ip: String, name: String): Boolean {
     }
 }
 
+/** Whether the ban table holds [uuid], or [ip] when there is one. A failed query throws. */
+suspend fun inBanTable(uuid: String, ip: String?): Boolean {
+    return suspendTransaction {
+        var cond: Op<Boolean> = PlayerBannedTable.uuid eq uuid
+        // A blank address is nobody's: as a pattern it would match every row that stored one.
+        if (!ip.isNullOrBlank()) {
+            cond = cond or PlayerBannedTable.ips
+                .castTo(TextColumnType())
+                .like(LikePattern("%\"${ip.escapeLike()}\"%", '\\'))
+        }
+
+        PlayerBannedTable
+            .select(PlayerBannedTable.id)
+            .where { cond }
+            .limit(1)
+            .count() > 0
+    }
+}
+
 /** Check whether the player is banned by IP or UUID. */
 suspend fun checkPlayerBannedByIpOrUuid(uuid: String, ip: String): Boolean {
     try {
-        return suspendTransaction {
-            val ipCond =
-                PlayerBannedTable.ips
-                    .castTo(TextColumnType())
-                    .like(LikePattern("%\"${ip.escapeLike()}\"%", '\\'))
-
-            PlayerBannedTable
-                .select(PlayerBannedTable.id)
-                .where { (PlayerBannedTable.uuid eq uuid) or ipCond }
-                .limit(1)
-                .count() > 0
-        }
+        return inBanTable(uuid, ip)
     } catch (e: Exception) {
         Log.err("Failed to check if player is banned by IP or UUID", e)
         return false

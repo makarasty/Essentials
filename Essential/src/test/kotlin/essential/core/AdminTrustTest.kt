@@ -16,24 +16,30 @@ import essential.common.database.data.PlayerData
 import essential.common.database.data.createTemporaryPlayerData
 import essential.common.database.data.getPlayerData
 import essential.common.database.runFlywayMigration
+import essential.common.database.table.PlayerBannedTable
 import essential.common.permission.AdminTrust
 import essential.common.permission.Permission
 import essential.common.database.table.PlayerTable
 import essential.common.database.thisServerId
 import essential.common.rootPath
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDateTime
 import mindustry.Vars
 import mindustry.gen.Player
 import mindustry.net.NetConnection
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.statements.UpdateStatement
 import org.jetbrains.exposed.v1.r2dbc.transactions.suspendTransaction
 import org.jetbrains.exposed.v1.r2dbc.deleteWhere
+import org.jetbrains.exposed.v1.r2dbc.insert
 import org.jetbrains.exposed.v1.r2dbc.update
 import java.util.UUID
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -654,6 +660,388 @@ class AdminTrustTest {
             Permission.load()
             pumpApp()
             leavePlayer(online)
+        }
+    }
+
+    // Permission.standing: what a game without this plugin is told.
+
+    private fun standing(uuid: String, ip: String?) = Permission.standing(uuid, ip).get(10, TimeUnit.SECONDS)
+
+    private fun admin(uuid: String, ip: String?) = standing(uuid, ip).getValue("admin")
+
+    private fun banned(uuid: String, ip: String?) = standing(uuid, ip).getValue("banned")
+
+    private fun rowGroup(uuid: String): String? = runBlocking { getPlayerData(uuid) }?.permission
+
+    private fun setRow(uuid: String, body: PlayerTable.(UpdateStatement) -> Unit) {
+        runBlocking { suspendTransaction { PlayerTable.update({ PlayerTable.uuid eq uuid }, body = body) } }
+    }
+
+    private fun trustOf(ip: String, at: Long = System.currentTimeMillis()) = AdminTrust.with(null, ip, "test", at)
+
+    /** The uuid of an ordinary player who has a row and is gone. */
+    private fun plainRow(): String {
+        val (player, _) = newPlayer()
+        leavePlayer(player)
+        return player.uuid()
+    }
+
+    /** An offline admin whose row trusts [trusted], last recognised here from [seen], which it does not. */
+    private fun adminSeenFrom(trusted: String, seen: String): String {
+        val (first, _) = join(freshUuid(), "device", trusted)
+        val uuid = first.uuid()
+        setPermission(first, "admin", false)
+        assertTrue(waitUntil(10000) { storedTrust(uuid)?.contains(trusted) == true })
+        leavePlayer(first)
+        val (again, _) = join(uuid, "device", seen)
+        leavePlayer(again)
+        assertTrue(waitUntil(10000) { rowGroup(uuid) == "admin" })
+        assertTrue(admin(uuid, trusted) && admin(uuid, seen), "otherwise a refusal proves nothing")
+        assertFalse(seen in storedTrust(uuid).orEmpty(), "a join adds no trust")
+        return uuid
+    }
+
+    /** Demoted by [demote], then given the group back by [restore] with no confirm: no IP counts. */
+    private fun assertDemotionEndsStanding(uuid: String, ips: List<String>, demote: () -> Unit, restore: () -> Unit) {
+        demote()
+        assertTrue(waitUntil(10000) { rowGroup(uuid) == "user" && storedTrust(uuid) == null }, "demoted")
+        ips.forEach { assertFalse(admin(uuid, it), "demoted, from $it") }
+        restore()
+        assertTrue(waitUntil(10000) { rowGroup(uuid) == "admin" })
+        ips.forEach { assertFalse(admin(uuid, it), "given back without a confirm, from $it") }
+    }
+
+    @Test
+    fun standingRefusesTheSameUuidFromAnotherIp() {
+        val uuid = adminSeenFrom("198.51.100.50", "198.51.100.51")
+        assertFalse(admin(uuid, "203.0.113.50"))
+        assertFalse(admin(uuid, null))
+        assertFalse(admin(uuid, ""))
+    }
+
+    @Test
+    fun aHeldBackSessionNeverFillsTheRememberedIp() {
+        val uuid = adminSeenFrom("198.51.100.52", "198.51.100.53")
+        val (impostor, _) = join(uuid, "copiedUuid", "203.0.113.52")
+        try {
+            assertTrue(Permission.heldBack(uuid))
+            assertFalse(admin(uuid, "203.0.113.52"))
+            assertTrue(admin(uuid, "198.51.100.53"), "the real session's IP is still the remembered one")
+        } finally {
+            leavePlayer(impostor)
+        }
+        assertFalse(admin(uuid, "203.0.113.52"))
+    }
+
+    @Test
+    fun aHeldBackSessionFromTheRememberedIpForgetsIt() {
+        val uuid = adminSeenFrom("198.51.100.90", "198.51.100.91")
+        val (impostor, _) = join(uuid, "copiedUuid", "198.51.100.91")
+        try {
+            assertTrue(Permission.heldBack(uuid))
+            assertFalse(admin(uuid, "198.51.100.91"))
+            assertTrue(admin(uuid, "198.51.100.90"), "the trusted IP is not touched")
+        } finally {
+            leavePlayer(impostor)
+        }
+    }
+
+    @Test
+    fun aConfirmOnANewDeviceForgetsTheOldDevicesIp() {
+        val uuid = adminSeenFrom("198.51.100.92", "198.51.100.93")
+        val (next, _) = join(uuid, "newDevice", "198.51.100.94")
+        try {
+            assertNull(PluginTest.confirmFromDiscord(next))
+            assertTrue(admin(uuid, "198.51.100.94"))
+            assertFalse(admin(uuid, "198.51.100.93"))
+        } finally {
+            leavePlayer(next)
+        }
+    }
+
+    @Test
+    fun aConfirmElsewhereAfterADemotionDoesNotReviveTheRememberedIp() {
+        val uuid = adminSeenFrom("198.51.100.95", "198.51.100.96")
+        setRow(uuid) { it[permission] = "user"; it[adminTrust] = null }
+        setRow(uuid) { it[permission] = "admin"; it[adminTrust] = trustOf("198.51.100.97") }
+        assertTrue(admin(uuid, "198.51.100.97"))
+        assertFalse(admin(uuid, "198.51.100.96"))
+    }
+
+    @Test
+    fun theRememberedIpLastsADay() {
+        val uuid = adminSeenFrom("198.51.100.98", "198.51.100.99")
+        Permission.recognisedIp.computeIfPresent(uuid) { _, seen -> seen.copy(at = seen.at - 86_400_000L) }
+        assertFalse(admin(uuid, "198.51.100.99"))
+        assertTrue(admin(uuid, "198.51.100.98"), "a trusted IP keeps its 30 days")
+    }
+
+    /** Their provider changed the address and the device keeps them admin here: a match must not say otherwise. */
+    @Test
+    fun anExpiredTrustStillVouchesForTheRememberedIp() {
+        val uuid = adminSeenFrom("198.51.100.101", "198.51.100.102")
+        val old = System.currentTimeMillis() - (PermissionTuning.TRUST_TTL_DAYS + 1) * 86_400_000L
+        setRow(uuid) { it[adminTrust] = trustOf("198.51.100.101", old) }
+        leavePlayer(join(uuid, "device", "198.51.100.103").first)
+        assertTrue(admin(uuid, "198.51.100.103"))
+        assertFalse(admin(uuid, "198.51.100.101"), "expired")
+        setRow(uuid) { it[adminTrust] = null }
+        assertFalse(admin(uuid, "198.51.100.103"), "revoked")
+    }
+
+    /**
+     * An online admin whose copy of the row shows no trust while the row has some (stamped by another server
+     * since the last read): the revoke skips its own write, so the write of the group has to empty it.
+     */
+    private fun demoteWithAStaleCopy(ip: String, demote: (String) -> Unit) {
+        val (player, data) = join(freshUuid(), "device", ip)
+        val uuid = player.uuid()
+        try {
+            setPermission(player, "admin", false)
+            assertTrue(waitUntil(10000) { storedTrust(uuid) != null && data.dbSnapshot?.permission == "admin" })
+            data.adminTrust = null
+            data.dbSnapshot?.adminTrust = null
+            demote(uuid)
+            assertTrue(waitUntil(10000) { rowGroup(uuid) == "user" })
+            assertNull(storedTrust(uuid), "a demoted row keeps no trust")
+        } finally {
+            leavePlayer(player)
+        }
+    }
+
+    @Test
+    fun setpermEmptiesTheTrustWithTheGroup() {
+        demoteWithAStaleCopy("198.51.100.100") { serverCommand.handleMessage("setperm $it user") }
+    }
+
+    @Test
+    fun adminRemoveEmptiesTheTrustWithTheGroup() {
+        demoteWithAStaleCopy("198.51.100.101") {
+            assertTrue(Permission.storeGroup(it, "user", false).get(10, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun aDemotionBySetpermEndsStanding() {
+        val ips = listOf("198.51.100.54", "198.51.100.55")
+        val uuid = adminSeenFrom(ips[0], ips[1])
+        assertDemotionEndsStanding(uuid, ips,
+            { serverCommand.handleMessage("setperm $uuid user") },
+            { serverCommand.handleMessage("setperm $uuid admin") })
+        setRow(uuid) { it[adminTrust] = trustOf("198.51.100.56") }
+        assertFalse(admin(uuid, ips[1]), "the remembered IP was forgotten, a later confirm does not revive it")
+    }
+
+    @Test
+    fun aDemotionByAdminRemoveEndsStanding() {
+        val ips = listOf("198.51.100.57", "198.51.100.58")
+        val uuid = adminSeenFrom(ips[0], ips[1])
+        assertDemotionEndsStanding(uuid, ips,
+            { assertTrue(Permission.storeGroup(uuid, "user", false).get(10, TimeUnit.SECONDS)) },
+            { assertTrue(Permission.storeGroup(uuid, "admin", true).get(10, TimeUnit.SECONDS)) })
+        setRow(uuid) { it[adminTrust] = trustOf("198.51.100.59") }
+        assertFalse(admin(uuid, ips[1]), "the remembered IP was forgotten")
+    }
+
+    @Test
+    fun aDemotionByTheFileEndsStanding() {
+        val userFile = rootPath.child("permission_user.yaml")
+        val good = userFile.readString()
+        val ips = listOf("198.51.100.60", "198.51.100.61")
+        val uuid = adminSeenFrom(ips[0], ips[1])
+        fun entry(group: String) {
+            userFile.writeString(good.trimEnd() + "\n$uuid:\n  group: $group\n", false)
+            Permission.load()
+            pumpApp()
+        }
+        try {
+            assertDemotionEndsStanding(uuid, ips, { entry("user") }, { entry("admin") })
+            setRow(uuid) { it[adminTrust] = trustOf("198.51.100.62") }
+            assertFalse(admin(uuid, ips[1]), "the remembered IP was forgotten")
+        } finally {
+            userFile.writeString(good, false)
+            Permission.load()
+            pumpApp()
+        }
+    }
+
+    /** What another server's demotion leaves: this one's binding and memory never hear of it. */
+    @Test
+    fun aDemotionOnTheRowElsewhereEndsStanding() {
+        val ips = listOf("198.51.100.63", "198.51.100.64")
+        val uuid = adminSeenFrom(ips[0], ips[1])
+        // No question between the two writes: a demotion nobody here saw still counts.
+        setRow(uuid) { it[permission] = "user"; it[adminTrust] = null }
+        ips.forEach { assertFalse(admin(uuid, it)) }
+        setRow(uuid) { it[permission] = "admin" }
+        ips.forEach { assertFalse(admin(uuid, it), "given back without a confirm, from $it") }
+    }
+
+    @Test
+    fun expiredTrustGivesNoStanding() {
+        val uuid = plainRow()
+        val ip = "198.51.100.65"
+        val old = System.currentTimeMillis() - (PermissionTuning.TRUST_TTL_DAYS + 1) * 86_400_000L
+        setRow(uuid) { it[permission] = "admin"; it[adminTrust] = trustOf(ip, old) }
+        assertFalse(admin(uuid, ip))
+        setRow(uuid) { it[adminTrust] = trustOf(ip) }
+        assertTrue(admin(uuid, ip))
+    }
+
+    @Test
+    fun theFileEntrysGroupWinsInStanding() {
+        val userFile = rootPath.child("permission_user.yaml")
+        val good = userFile.readString()
+        val ip = "198.51.100.66"
+        val demoted = plainRow()
+        val promoted = plainRow()
+        setRow(demoted) { it[permission] = "admin" }
+        try {
+            userFile.writeString(good.trimEnd() + "\n$demoted:\n  group: user\n$promoted:\n  group: admin\n", false)
+            Permission.load()
+            pumpApp()
+            assertTrue(waitUntil(10000) { rowGroup(demoted) == "user" && rowGroup(promoted) == "admin" })
+            // The rows now say the opposite of the entries.
+            setRow(demoted) { it[permission] = "admin"; it[adminTrust] = trustOf(ip) }
+            setRow(promoted) { it[permission] = "user"; it[adminTrust] = trustOf(ip) }
+            assertFalse(admin(demoted, ip))
+            assertTrue(admin(promoted, ip))
+        } finally {
+            userFile.writeString(good, false)
+            Permission.load()
+            pumpApp()
+        }
+    }
+
+    /** What a join gets when the row cannot be read, for a session that never went through the join. */
+    private fun temporarySession(uuid: String, usid: String, ip: String): PlayerData {
+        val player = createPlayer()
+        player.con = object : NetConnection(ip) {
+            override fun send(`object`: Any?, reliable: Boolean) = Unit
+            override fun close() = Unit
+        }
+        player.con.uuid = uuid
+        player.con.usid = usid
+        return createTemporaryPlayerData(player).also { it.temporary = true; it.permission = "admin" }
+    }
+
+    @Test
+    fun aHeldBackSessionWithoutItsRowForgetsTheRememberedIpToo() {
+        val uuid = adminSeenFrom("198.51.100.102", "198.51.100.103")
+        Permission.recognise(temporarySession(uuid, "copiedUuid", "198.51.100.103"))
+        assertFalse(admin(uuid, "198.51.100.103"))
+    }
+
+    @Test
+    fun temporaryDataCountsForNothingInStanding() {
+        val uuid = adminSeenFrom("198.51.100.67", "198.51.100.68")
+        val standIn = temporarySession(uuid, "device", "198.51.100.69")
+        Permission.recognise(standIn)
+        assertFalse(admin(uuid, "198.51.100.69"), "not remembered from temporary data")
+        standIn.temporary = false
+        standIn.adminTrust = storedTrust(uuid)
+        Permission.recognise(standIn)
+        assertTrue(admin(uuid, "198.51.100.69"), "the same session with real data is")
+
+        val (player, data) = join(freshUuid(), "device", "198.51.100.70")
+        try {
+            data.temporary = true
+            data.permission = "admin"
+            data.adminTrust = trustOf("198.51.100.70")
+            data.chatMuted = true
+            data.banExpireDate = LocalDateTime(2999, 1, 1, 0, 0)
+            assertEquals(
+                mapOf("admin" to false, "muted" to false, "banned" to false),
+                standing(player.uuid(), "198.51.100.70")
+            )
+        } finally {
+            leavePlayer(player)
+        }
+    }
+
+    @Test
+    fun standingReportsTheRowsMute() {
+        val uuid = plainRow()
+        assertEquals(false, standing(uuid, null)["muted"])
+        setRow(uuid) { it[chatMuted] = true }
+        assertEquals(true, standing(uuid, null)["muted"])
+    }
+
+    @Test
+    fun aTempBanThatRanOutIsNotBanned() {
+        val uuid = plainRow()
+        setRow(uuid) { it[isBanned] = true; it[banExpireDate] = LocalDateTime(2000, 1, 1, 0, 0) }
+        assertFalse(banned(uuid, "198.51.100.71"))
+        setRow(uuid) { it[banExpireDate] = LocalDateTime(2999, 1, 1, 0, 0) }
+        assertTrue(banned(uuid, "198.51.100.71"))
+        assertTrue(banned(uuid, null))
+    }
+
+    @Test
+    fun theBanTableCountsByUuidOrIpWhenTheConfigUsesIt() {
+        val uuid = freshUuid()
+        val other = freshUuid()
+        val ip = "198.51.100.72"
+        val before = Main.conf
+        runBlocking {
+            suspendTransaction {
+                PlayerBannedTable.insert {
+                    it[names] = listOf("banned")
+                    it[ips] = listOf(ip, "")
+                    it[PlayerBannedTable.uuid] = uuid
+                    it[reason] = "test"
+                    it[date] = System.currentTimeMillis()
+                    it[serverId] = thisServerId
+                }
+            }
+        }
+        try {
+            Main.conf = before.copy(ban = Ban(useDatabase = false))
+            assertFalse(banned(uuid, ip), "a join here would not ask the table")
+            Main.conf = before.copy(ban = Ban(useDatabase = true))
+            assertTrue(banned(uuid, null), "no row is needed")
+            assertTrue(banned(other, ip))
+            assertFalse(banned(other, "198.51.100.73"))
+            assertFalse(banned(other, null))
+            assertFalse(banned(other, ""), "a blank IP matches nobody")
+        } finally {
+            Main.conf = before
+            runBlocking { suspendTransaction { PlayerBannedTable.deleteWhere { PlayerBannedTable.uuid eq uuid } } }
+        }
+    }
+
+    @Test
+    fun standingOnlyReads() {
+        val unknown = freshUuid()
+        assertEquals(
+            mapOf("admin" to false, "muted" to false, "banned" to false),
+            standing(unknown, "198.51.100.74")
+        )
+        assertNull(runBlocking { getPlayerData(unknown) }, "no row")
+        assertNull(Vars.netServer.admins.getInfoOptional(unknown), "no PlayerInfo")
+
+        val uuid = adminSeenFrom("198.51.100.75", "198.51.100.76")
+        val trust = storedTrust(uuid)
+        assertTrue(admin(uuid, "198.51.100.75"))
+        assertFalse(admin(uuid, "203.0.113.76"))
+        assertFalse(admin(uuid, "203.0.113.76"), "asking about an IP does not remember it")
+        assertEquals(trust, storedTrust(uuid), "no trust stamped")
+    }
+
+    @Test
+    fun aFailedReadIsAnErrorNotANo() {
+        fun rename(from: String, to: String) = runBlocking { suspendTransaction { exec("ALTER TABLE $from RENAME TO $to") } }
+        val before = Main.conf
+        Main.conf = before.copy(ban = Ban(useDatabase = true))
+        try {
+            rename("player_banned", "player_banned_away")
+            try {
+                assertFailsWith<ExecutionException> { standing(freshUuid(), "198.51.100.77") }
+            } finally {
+                rename("player_banned_away", "player_banned")
+            }
+        } finally {
+            Main.conf = before
         }
     }
 }

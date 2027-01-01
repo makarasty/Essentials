@@ -21,10 +21,15 @@ internal object AdminTrust {
 
     /** The unexpired entries of [stored]. An unreadable value is no trust at all, not an error. */
     fun read(stored: String?, now: Long): List<Entry> {
-        if (stored.isNullOrBlank()) return emptyList()
-        val entries = runCatching { json.decodeFromString<List<Entry>>(stored) }.getOrDefault(emptyList())
-        return entries.filter { now - it.at < PermissionTuning.TRUST_TTL_DAYS * DAY_MS }
+        return all(stored).filter { now - it.at < PermissionTuning.TRUST_TTL_DAYS * DAY_MS }
     }
+
+    /** Every IP of [stored], expired ones too: only a revoke takes them away, so they tell one confirm from the next. */
+    fun ips(stored: String?): List<String> = all(stored).map { it.ip }
+
+    private fun all(stored: String?): List<Entry> =
+        if (stored.isNullOrBlank()) emptyList()
+        else runCatching { json.decodeFromString<List<Entry>>(stored) }.getOrDefault(emptyList())
 
     /** [stored] with [ip] stamped at [now]; past [PermissionTuning.TRUST_MAX_ENTRIES] the oldest goes. */
     fun with(stored: String?, ip: String, by: String, now: Long): String {

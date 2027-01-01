@@ -1538,7 +1538,7 @@ private suspend fun checkBanState(player: Player): Boolean {
         if (banExpireDate != null) {
             // A past expiry already means the ban is over; don't clear it here. The server that
             // issued the ban still needs to see this timestamp in its own sweep to lift the local ban.
-            if (banExpireDate > Clock.System.now().toLocalDateTime(systemTimezone)) {
+            if (TempBan.running(banExpireDate)) {
                 val reason = Bundle(player.locale())["command.tempBan.banned", playerData.name, "Admin", banExpireDate.toString()]
                 Core.app.post { player.con.kick(reason) }
             }
@@ -1679,10 +1679,11 @@ fun attachPlayerData(playerData: PlayerData, announce: Boolean) {
     // vanilla admin flag on a plain group is cleared - it cannot be told apart from a flag this plugin
     // set before a fleet-wide demotion, so a console `admin add` is no longer imported into a group.
     // Admin is granted only by setperm or Discord's adminAdd. Never on temporary data: its group is a
-    // stand-in for a row that could not be read.
+    // stand-in for a row that could not be read. recognise sees it all the same: it grants nothing on it,
+    // but a held-back session still ends what was remembered of its address.
+    Permission.recognise(playerData)
     if (!playerData.temporary) {
         Permission.noteOtherSession(playerData)
-        Permission.recognise(playerData)
         Permission.syncVanillaAdmin(playerData.uuid, group, demote = false)
     }
 

@@ -146,6 +146,12 @@ internal object PermissionTuning {
     const val TRUST_TTL_DAYS = 30L
 
     /**
+     * How long the address of a session recognised by its bound device alone keeps standing for it in a match
+     * (Permission.standing). A day: nobody confirmed that address, and it may soon be somebody else's.
+     */
+    const val RECOGNISED_IP_TTL_MS = 86_400_000L
+
+    /**
      * Seconds between two reads of the online players' group and trust from the shared row, and two
      * looks at permission_user.yaml's modification time. A demotion made on another server reaches a
      * session here within this long. One query per server for all its online players together.

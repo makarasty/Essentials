@@ -52,6 +52,10 @@ object TempBan {
      */
     private val sweep = Mutex()
 
+    /** Whether a stored expiry still keeps its player out: the join and Permission.standing read it alike. */
+    fun running(expire: LocalDateTime?): Boolean =
+        expire != null && expire > Clock.System.now().toLocalDateTime(systemTimezone)
+
     fun start() {
         // The ban list is game state, so it is read on the main thread and handed to the sweep.
         Timer.schedule({ Core.app.post { scheduleTick() } }, TempBanTuning.SWEEP_INTERVAL_SECONDS, TempBanTuning.SWEEP_INTERVAL_SECONDS)
