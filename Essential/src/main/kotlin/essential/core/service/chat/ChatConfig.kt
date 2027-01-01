@@ -27,7 +27,7 @@ data class TranslateConfig(
     @YamlComment("Turn chat translation on")
     var enabled: Boolean = false,
     @YamlComment("Line shown under a message. Placeholders: {player} sender name, {text} translation")
-    var format: String = "[lightgray]  ↳ {player}: {text}",
+    var format: String = "[lightgray]  ({text})",
     @YamlComment(
         "Languages whose readers understand each other: a message in one of them is not translated",
         "for a reader of another. Text written mostly in Cyrillic is taken as one of these without a request.",

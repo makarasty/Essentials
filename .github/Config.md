@@ -557,7 +557,7 @@ blacklist:
   regex: false
 translate:
   enabled: false
-  format: "[lightgray]  ↳ {player}: {text}"
+  format: "[lightgray]  ({text})"
   understood: ["uk", "ru"]
   maxLanguages: 3
   minLetters: 1
@@ -619,8 +619,8 @@ Turn chat translation on. Needs a backend too: ``google``, ``microsoft`` or a ke
 
 ### translate.format
 
-Default: ``[lightgray]  ↳ {player}: {text}``<br>
-The line a reader sees. ``{player}`` is the sender's name without colours, ``{text}`` the translation.
+Default: ``[lightgray]  ({text})``<br>
+The line a reader sees. ``{text}`` is the translation, ``{player}`` the sender's name without colours: with ``[lightgray]  ↳ {player}: {text}`` it stays clear whose message was translated when several people write at once.
 
 ### translate.understood
 
