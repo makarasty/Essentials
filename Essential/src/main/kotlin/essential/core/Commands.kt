@@ -1989,7 +1989,8 @@ class Commands {
         }
     }
 
-    @ClientCommand("hub", "<parameter> [ip] [parameters...]", "Create a server to server point.")
+    /** Never without arguments: that is the way to the hub for everybody (ksp CommandProcessor, HubCommand). */
+    @ClientCommand("hub", "[parameter] [ip] [parameters...]", "Go to the hub, where the server has /lobby. With a parameter: create a server to server point.")
     fun hub(playerData: PlayerData, arg: Array<out String>) {
         val type = arg[0]
         val x = playerData.player.tileX()

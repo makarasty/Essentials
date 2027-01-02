@@ -163,6 +163,7 @@ class CommandProcessor(
             .addImport("essential.common.database.data", "PlayerData")
             .addImport("essential.common.database.data", "createTemporaryPlayerData")
             .addImport("essential.common.command", "CommandRegistry")
+            .addImport("essential.common.command", "HubCommand")
             .addImport("arc", "Events")
             .addImport("mindustry.game", "EventType")
             .addImport("java.util.concurrent", "ConcurrentHashMap")
@@ -313,6 +314,11 @@ class CommandProcessor(
                     val annotation = annotations[i]
 
                     handler.register<Playerc>(CommandRegistry.resolve(handler, annotation.name), annotation.parameter, annotation.description) { args, player ->
+                        // Before the data and the permission: a bare /hub is for everybody, like /lobby.
+                        if (annotation.name == "hub" && args.isEmpty()) {
+                            HubCommand.go(handler, player.self())
+                            return@register
+                        }
                         val data = findPlayerData(player.uuid())
                         if (data != null) {
                             if (Permission.check(data, annotation.name) || annotation.name == "gg") {

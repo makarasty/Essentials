@@ -114,7 +114,7 @@ holds, vanilla ones included, so granting `a` or `sync` only makes those vanilla
 | `/gg`                | `gg`                  | End the game immediately. On PvP only as `/gg <team>`; a bare `/gg` there is `/vote gg`.     | admin          |
 | `/god`               | `god`                 | Set your unit's health to max.                                                               | admin          |
 | `/ehelp`             | `help`                | Show the commands you can use.                                                               | visitor, user  |
-| `/hub`               | `hub`                 | Create hub server-to-server points.                                                          | admin          |
+| `/hub`               | `hub`                 | Create hub server-to-server points. A bare `/hub` runs `/lobby`, if there is one, for anybody. | admin          |
 | `/info`              | `info`                | Show your own player info.                                                                   | user           |
 | `/info`              | `info.other`          | `/info <player>` with the ban and kick menu, and UUIDs in `/players`. A target who holds it, or whose group ranks as high as yours, gets no menu. | admin |
 | `/js`                | `js`                  | Run JavaScript. A player without the node who tries it is kicked.                            | *(none)*       |

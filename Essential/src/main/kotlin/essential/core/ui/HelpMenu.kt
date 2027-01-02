@@ -4,6 +4,7 @@ import arc.util.Strings
 import arc.util.io.Writes
 import essential.common.bundle.Bundle
 import essential.common.command.CommandRegistry
+import essential.common.command.HubCommand
 import essential.common.database.data.PlayerData
 import essential.common.permission.Permission
 import mindustry.Vars
@@ -79,21 +80,25 @@ object HelpMenu {
         val surrenders = Vars.state.rules.pvp &&
             Permission.check(owner, "vote") && Permission.check(owner, "vote.gg") &&
             commands.any { it.text == CommandRegistry.registered("vote") }
+        val lobby = HubCommand.hasLobby(Vars.netServer.clientCommands)
         return commands.mapNotNull { command ->
             val name = CommandRegistry.canonical(command.text)
             val surrender = surrenders && name == "gg"
-            if (!surrender && !Permission.check(owner, name)) return@mapNotNull null
-            val ends = surrender && Permission.check(owner, name)
-            val variant = if (ends) ".surrender.admin" else if (surrender) ".surrender" else ""
+            val permitted = Permission.check(owner, name)
+            // A bare /hub needs no permission where there is a /lobby to go by; `hub` adds the parameters.
+            val toHub = lobby && name == "hub" && !permitted
+            if (!surrender && !toHub && !permitted) return@mapNotNull null
+            val ends = surrender && permitted
+            val variant = if (ends) ".surrender.admin" else if (surrender) ".surrender" else if (toHub) ".lobby" else ""
             val key = "command.description." + name.lowercase() + variant
             val desc = Strings.stripColors(if (bundle.resource.containsKey(key)) bundle[key] else command.description)
             val tab = when {
-                surrender -> "player"
+                surrender || (lobby && name == "hub") -> "player"
                 name !in declared -> "other"
                 plain.any { runCatching { Permission.check(it, name) }.getOrDefault(false) } -> "player"
                 else -> "admin"
             }
-            Entry(command.text, if (surrender && !ends) "" else command.paramText, desc, tab)
+            Entry(command.text, if ((surrender && !ends) || toHub) "" else command.paramText, desc, tab)
         }
     }
 

@@ -266,7 +266,7 @@ Commands from a module exist only while that module is built in and enabled. Who
 | `/gg` | [team] | core | Make game over immediately. On PvP a bare `/gg` is `/vote gg` for everyone, admins included; `/gg <team>` (that permission) ends the game at once with that team winning. A PvP team of any size can give up: a player alone after a confirm, two or three when all agree. It counts everybody of the team who plays, and those BlockIP lets vote must agree among themselves too. Its cooldowns are its own (per team, cleared at a new map), and a kick vote takes its place. |
 | `/god` | [player] | core | Set max player health |
 | `/ehelp` | [page] | core | Show command lists |
-| `/hub` | &lt;parameter&gt; [ip] [parameters...] | core | Create a server to server point. |
+| `/hub` | [parameter] [ip] [parameters...] | core | Without parameters, for everybody and without a permission: the same as `/lobby`, on a server where another plugin registers that command. With a parameter (the `hub` permission): create a server to server point. |
 | `/info` | [player...] | core | Show player info |
 | `/js` | [code...] | core | Execute JavaScript code |
 | `/kickall` |  | core | Kick all players without admins. |
